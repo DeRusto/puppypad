@@ -31,7 +31,7 @@ function layout(ctx, title, body, opts = {}) {
     ...(user
       ? [`<a href="/feed">Feed</a>`, `<a href="/notifications">Notifications${ctx.unread ? ` (${ctx.unread})` : ''}</a>`, `<a href="/dashboard">My pad</a>`, ...(ctx.isAdmin ? [`<a href="/admin">Admin</a>`] : []),
         `<form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link">Log out (${esc(user.username)})</button></form>`]
-      : [`<a href="/signup">Get a free pad</a>`, `<a href="/login">Log in</a>`]),
+      : [`<a href="/signup">Get a free pad</a>`, ...(cfg.SUPPORT_ON ? ['<a href="/support">Supporter</a>'] : []), `<a href="/login">Log in</a>`]),
   ].join(' ')
     // the tab for the section you are in wears the yellow: Home only on /, the others on their path and below it
     .replace(/<a href="(\/[^"]*)">/g, (a, h) => (h === '/' ? ctx.path === '/' : ctx.path === h || ctx.path?.startsWith(`${h}/`)) ? `<a href="${h}" aria-current="page">` : a);
@@ -80,7 +80,7 @@ const home = (ctx, { sotw, picks, recent, newest, total, supporters = 0 }) => la
 <p class="lead">Sign up and you get <code>yourname.${esc(ctx.cfg.BASE_HOST)}</code>, ${ctx.cfg.QUOTA_MB} MB of space, a code editor with live preview, a hit counter and a guestbook. No templates, no algorithm. Write your own HTML, and do not worry about making a mess. That is what the pad is for.</p>
 <div class="cta"><a class="btn big" href="/signup">Claim your pad</a><a href="/random">or fetch a random pad first</a></div>
 <ul class="stamps"><li class="stamp">${ctx.cfg.QUOTA_MB} MB free</li><li class="stamp">Live preview editor</li><li class="stamp">Hit counter</li><li class="stamp">Guestbook</li><li class="stamp">No algorithm</li></ul>
-<p class="note">${total} pad${total === 1 ? '' : 's'} in use so far${supporters ? `, kept running by ${supporters} supporter${supporters === 1 ? '' : 's'} (<a href="/dashboard/support">chip in</a>)` : ''}</p></div>
+<p class="note">${total} pad${total === 1 ? '' : 's'} in use so far${supporters ? `, kept running by ${supporters} supporter${supporters === 1 ? '' : 's'} (<a href="${ctx.user ? '/dashboard/support' : '/support'}">chip in</a>)` : ''}</p></div>
 <img class="wave" src="/img/pup-hero.webp" alt="Cartoon puppy waving from a puppy pad" width="180" height="143"></section>
 ${sotw ? `<section class="box"><h2>Site of the week</h2><div class="sotw">${shotImg(ctx, sotw, ctx.cfg.siteUrl(sotw.username))}<div>
 <h3><a href="${esc(ctx.cfg.siteUrl(sotw.username))}">${nameTag(ctx, sotw.username)}</a> <a href="/site/${esc(sotw.username)}" class="t">[profile]</a></h3>
@@ -220,31 +220,62 @@ ${box('follow', 'when someone follows my site')}${box('comment', 'when someone c
 <button>Save</button></form></section>`);
 };
 
-// the pitch beside the signup and login forms: what a pad comes with, and a way across to the other form
+// the pitch beside the login form: what a pad comes with, and a way across to signup
 const pitch = (ctx, h, cta) => `<aside class="box perks"><img src="/img/pup-hero.webp" alt="Cartoon puppy waving from a puppy pad" width="180" height="143">
 <h2>${h}</h2><ul class="stamps"><li class="stamp">${ctx.cfg.QUOTA_MB} MB free</li><li class="stamp">Live preview editor</li><li class="stamp">Hit counter</li><li class="stamp">Guestbook</li><li class="stamp">No algorithm</li></ul>
 <p>Your own address at <code>yourname.${esc(ctx.cfg.BASE_HOST)}</code>. Write your own HTML, and do not worry about making a mess.</p>${cta}</aside>`;
 
-const signup = (ctx, m, v = {}) => layout(ctx, 'Sign up', `<div class="cols">
-<section class="box"><h2>Get a free pad</h2>${msg(m)}
-<form class="stack wide" method="post" action="/signup">
+const offerIntro = (title, content) => `<div class="offer-intro"><div><h2>${title}</h2>${content}</div>
+<img src="/img/pup-hero.webp" alt="" width="180" height="143"></div>`;
+
+const signup = (ctx, m, v = {}) => {
+  const c = ctx.cfg;
+  const radio = (key, label = '') => `<input type="radio" name="plan" value="${key}"${(v.plan || 'free') === key ? ' checked' : ''}${label ? ` aria-label="Supporter ${label.toLowerCase()}"` : ''}>`;
+  return layout(ctx, 'Sign up', `<form class="signup-form" method="post" action="/signup">${csrfField(ctx)}
+<section class="box offer-box">
+${offerIntro(`Create your ${esc(c.SITE_NAME)}`, `<p>Make a little corner of the web your own.</p><p class="note">Already have a pad? <a href="/login">Log in</a>.</p>`)}
+${msg(m)}
+${c.SUPPORT_ON ? `<fieldset class="signup-plans"><legend>Choose your plan</legend>
+<div class="signup-plan">
+<label class="plan-choice">${radio('free')} <b>Free</b></label>
+<p>Your own subdomain, ${c.QUOTA_MB} MB of space, a live preview editor, hit counter and guestbook.</p>
+</div>
+<div class="signup-plan">
+<h3><img src="/img/supporter.svg" alt="" width="20" height="20"> Supporter</h3>
+${perks(c, true)}
+<div class="plan-options">${c.supportPlans.map(({ key, label }) => `<label class="plan-choice">${radio(key, label)} <b>${label}</b></label>`).join('')}</div>
+<p class="note">See the price in Stripe after confirming your email. <a href="/support">About Supporter</a></p>
+</div>
+</fieldset>` : `<p>Your free pad comes with ${c.QUOTA_MB} MB of space, a live preview editor, hit counter and guestbook.</p>`}
+</section>
+<div class="signup-details">
+<section class="box signup-fields" aria-labelledby="signup-details-title">
+<h2 id="signup-details-title">Your site and login</h2>
 <label for="username">Site name</label>
 <input type="text" id="username" name="username" value="${esc(v.username)}" maxlength="30" required autocapitalize="none" autocomplete="username" aria-describedby="username-hint">
-<p class="note" id="username-hint">3-30 lowercase letters, numbers or hyphens. Your address will be <code>name.${esc(ctx.cfg.BASE_HOST)}</code>.</p>
+<p class="note" id="username-hint">3-30 lowercase letters, numbers or hyphens. Your address will be <code>name.${esc(c.BASE_HOST)}</code>.</p>
 <label for="email">Email</label>
 <input type="email" id="email" name="email" value="${esc(v.email)}" required autocomplete="email" aria-describedby="email-hint">
 <p class="note" id="email-hint">We send one confirmation link, nothing else.</p>
 <label for="password">Password</label>
-<input type="password" id="password" name="password" minlength="10" required autocomplete="new-password" aria-describedby="password-hint">
+<input type="password" id="password" name="password" minlength="10" maxlength="200" required autocomplete="new-password" aria-describedby="password-hint">
 <p class="note" id="password-hint">10 characters or more.</p>
-<fieldset class="starters"><legend>Pick a starter layout. It is only a beginning: every colour, font and box is yours to change.</legend>
+</section>
+<section class="box signup-fields" aria-labelledby="signup-starters-title">
+<h2 id="signup-starters-title">Starter layout</h2>
+<p class="note">Every colour, font and box is yours to change.</p>
+<fieldset class="starters"><legend>Pick a starter</legend>
 ${starters.LIST.map((s) => `<label><input type="radio" name="starter" value="${s.id}"${(v.starter || starters.DEFAULT) === s.id ? ' checked' : ''}> <span><b>${esc(s.name)}</b><br>${esc(s.blurb)} <a href="/starters/${s.id}" target="_blank">Peek</a></span></label>`).join('\n')}
 </fieldset>
+</section>
+</div>
+<section class="box signup-fields">
 <div class="hp" aria-hidden="true"><label for="website">Leave this empty</label><input type="text" id="website" name="website" tabindex="-1" autocomplete="off"></div>
-<label class="check"><input type="checkbox" name="agree" value="1" required> I am 13 or older and have read the <a href="/rules" target="_blank">rules</a> and <a href="/privacy" target="_blank">privacy notice</a></label>
-${ctx.cfg.TURNSTILE_SITE_KEY ? `<div class="cf-turnstile" data-sitekey="${esc(ctx.cfg.TURNSTILE_SITE_KEY)}"></div>` : ''}
-<button class="big">Roll out my pad</button></form></section>
-${pitch(ctx, 'What you get', '<p class="note">Already have a pad? <a href="/login">Log in</a>.</p>')}</div>`, { noindex: true, description: `Claim a free ${ctx.cfg.SITE_NAME} homepage: your own subdomain, ${ctx.cfg.QUOTA_MB} MB, a code editor with live preview, a guestbook and a hit counter.`, path: '/signup', ...(ctx.cfg.TURNSTILE_SITE_KEY ? { head: '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' } : {}) });
+<label class="check"><input type="checkbox" name="agree" value="1"${v.agree ? ' checked' : ''} required> I am 13 or older and have read the <a href="/rules" target="_blank">rules</a> and <a href="/privacy" target="_blank">privacy notice</a></label>
+${c.TURNSTILE_SITE_KEY ? `<div class="cf-turnstile" data-sitekey="${esc(c.TURNSTILE_SITE_KEY)}"></div>` : ''}
+<button class="big">Roll out my pad</button></section>
+</form>`, { noindex: true, description: `Claim a free ${c.SITE_NAME} homepage: your own subdomain, ${c.QUOTA_MB} MB, a code editor with live preview, a guestbook and a hit counter.`, path: '/signup', ...(c.TURNSTILE_SITE_KEY ? { head: '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' } : {}) });
+};
 
 const login = (ctx, m, v = {}) => layout(ctx, 'Log in', `<div class="cols">
 <section class="box"><h2>Log in</h2>${msg(m)}
@@ -718,28 +749,50 @@ ${groups.map((g) => `<section class="box"><h2>${esc(g.title)}</h2><p>${g.about}<
 <section class="box"><h2>Backgrounds</h2><p>Pick a tiling background in the <a href="/dashboard/style">style editor</a>.</p></section>`);
 };
 
-// what supporting gets you; the support page and the supporter terms on /rules both list it
-const perks = (c) => `<ul>
-<li>${c.SUPPORTER_QUOTA_MB} MB of space instead of ${c.QUOTA_MB} MB, and files up to ${c.SUPPORTER_MAX_FILE_MB} MB instead of ${c.MAX_FILE_MB} MB.</li>
-<li>Any type of file, not just the usual web ones. They are still checked for phishing and never run as anything but what they are.</li>
-<li>File history kept for ${c.SUPPORTER_HISTORY_DAYS} days instead of ${c.HISTORY_DAYS}.</li>
-<li>Up to 5 sites under one login.</li>
-${c.CUSTOM_DOMAINS ? '<li>Your own domain for a site, like <code>www.example.com</code>, with HTTPS.</li>' : ''}
-<li>A rainbow frame around your screenshot and a little star next to your name across ${esc(c.SITE_NAME)}.</li>
-<li>A first look at new widgets before everyone gets them.</li></ul>`;
-const support = (ctx, m, { until, customer, limits }) => {
+// Shared by signup, both Supporter pages and the rules. Signup's compact list shows the first two perks.
+const perks = (c, compact = false) => {
+  const items = [
+    `${c.SUPPORTER_QUOTA_MB} MB of space and files up to ${c.SUPPORTER_MAX_FILE_MB} MB.`,
+    'Up to 5 sites under one login.',
+    'Upload any file type. Files are still checked for phishing.',
+    `File history kept for ${c.SUPPORTER_HISTORY_DAYS} days instead of ${c.HISTORY_DAYS}.`,
+    ...(c.CUSTOM_DOMAINS ? ['Your own domain for a site, like <code>www.example.com</code>, with HTTPS.'] : []),
+    `A rainbow frame around your screenshot and a little star next to your name across ${esc(c.SITE_NAME)}.`,
+    'A first look at new widgets before everyone gets them.',
+  ];
+  return `<ul class="support-perks">${(compact ? items.slice(0, 2) : items).map((item) => `<li>${item}</li>`).join('')}</ul>`;
+};
+const supportTerms = `<p class="note">The price is shown at Stripe checkout. Your subscription renews each period until you cancel in your dashboard. See the <a href="/rules#supporter-terms">Supporter terms</a>.</p>`;
+const publicSupport = (ctx) => {
+  const c = ctx.cfg;
+  return layout(ctx, 'Supporter', `<div class="public-support">
+<section class="box offer-box">${offerIntro(`Support ${esc(c.SITE_NAME)}`, `<p>Help keep our little corner of the web free. Supporters get extra room to make things and a few perks for their sites.</p>`)}</section>
+<div class="offer-columns">
+<section class="box"><h2>Become a Supporter</h2>
+<p>Choose how often to chip in. You can sign up for a free pad any time.</p>
+<div class="public-plans">${c.supportPlans.map(({ key, label }) => `<a class="btn" href="/signup?plan=${key}">Sign up for ${label.toLowerCase()} support</a>`).join('')}</div>
+${supportTerms}
+${ctx.user ? '<p><a href="/dashboard/support">Support with your existing login</a></p>' : '<p>Already have a pad? <a href="/login">Log in</a> to support from your dashboard.</p>'}
+</section>
+<section class="box"><h2>What Supporters get</h2>${perks(c)}</section>
+</div></div>`, { path: '/support', description: `Help keep ${c.SITE_NAME} free and get extra space, more sites and other Supporter perks.` });
+};
+
+const support = (ctx, m, { until, customer, limits, selected }) => {
   const c = ctx.cfg;
   const live = until > Date.now();
   const manage = customer ? `<form class="inline" method="post" action="/dashboard/support/portal">${csrfField(ctx)}<button>Manage billing, cancel or change card</button></form> <span class="note">on Stripe</span>` : '';
   const buy = (plan, label) => `<form method="post" action="/dashboard/support">${csrfField(ctx)}<input type="hidden" name="plan" value="${plan}"><button>${label}</button></form>`;
-  const offers = [c.PRICE_ID ? buy('monthly', c.PRICE_ID_ANNUAL ? 'Become a supporter — monthly' : 'Become a supporter') : '',
-    c.PRICE_ID_ANNUAL ? buy('annual', c.PRICE_ID ? 'Become a supporter — yearly' : 'Become a supporter') : ''].filter(Boolean).join('\n');
+  const offers = c.supportPlans.filter(({ key }) => key !== selected?.key).map(({ key, label }) =>
+    buy(key, `Become a supporter — ${label.toLowerCase()}`)).join('\n');
   return layout(ctx, 'Support', two(`
 <section class="box">${crumbs('Support')}<h2>Support ${esc(c.SITE_NAME)}</h2>${msg(m)}
 <p>${esc(c.SITE_NAME)} is free and stays free. Supporters chip in for the server and get a few extras that cost us something to give.</p>
+${!live && selected ? `<div class="support-selection"><h3>${selected.label} Supporter</h3>
+<p>You chose ${selected.label.toLowerCase()} support at signup. Your pad is online and free to use while you decide.</p>
+<div class="acts">${buy(selected.key, 'Continue to Stripe')} <a href="/dashboard">Go to my pad</a></div></div>` : ''}
 ${perks(c)}
-${live ? '' : c.SUPPORT_ON ? `<div class="acts">${offers}</div>
-<p class="note mt">Payment is handled by Stripe; your card never touches our server. See the <a href="/rules#supporter-terms">supporter terms</a>.</p>` : ''}</section>`,
+${!live && c.SUPPORT_ON ? `${offers ? `<div class="acts">${offers}</div>` : ''}<div class="mt">${supportTerms}</div>` : ''}</section>`,
 aside('Your pad now', `${live ? `<p class="ok" role="status">You are a supporter until ${date(until)}. Thank you!</p>`
     : until ? `<p class="note">Your support ended ${date(until)}. Nothing was deleted: files over the free ${c.QUOTA_MB} MB stay online, and uploads wait until your site is back under it.</p>` : ''}
 <div class="meter"><div class="k">Space</div><div class="v">${limits.quotaMB} MB</div></div>
@@ -1063,4 +1116,4 @@ ${events.map((e) => {
 `;
 };
 
-module.exports = { CM, layout, support, home, browse, profile, feed, update, notifications, eventText, signup, login, login2fa, twoFactor, recoveryCodes, forgot, reset, notice, notices, dashboard, starterConfirm, links, stats, editor, styleEditor, cardStyle, CARD_FAILS, move, history, historyDeleted, guestbookAdmin, report, rules, privacy, admin, sitePage, sitePages, guestbook, atom, widgets, apiPage };
+module.exports = { CM, layout, support, publicSupport, home, browse, profile, feed, update, notifications, eventText, signup, login, login2fa, twoFactor, recoveryCodes, forgot, reset, notice, notices, dashboard, starterConfirm, links, stats, editor, styleEditor, cardStyle, CARD_FAILS, move, history, historyDeleted, guestbookAdmin, report, rules, privacy, admin, sitePage, sitePages, guestbook, atom, widgets, apiPage };
