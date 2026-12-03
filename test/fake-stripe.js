@@ -7,8 +7,8 @@ const Stripe = require('stripe');
 // a list result that is also a promise of one page, as the SDK's are: `await list()` gives a page, `for await` walks them all
 const listed = (data, limit = data.length) => Object.assign(Promise.resolve({ data: data.slice(0, limit), has_more: data.length > limit }), { [Symbol.asyncIterator]: async function* () { yield* data; } });
 
-function fakeStripe() {
-  const state = { customers: 0, open: [], sessions: [], subs: [], cancelled: [], fail: false };
+function fakeStripe({ prices = {} } = {}) {
+  const state = { customers: 0, open: [], sessions: [], subs: [], cancelled: [], fail: false, priceReads: [] };
   const calls = [];
   const call = (fn) => (...a) => { if (state.fail) throw new Error('Stripe is down'); calls.push(a[0]); return fn(...a); };
   const real = new Stripe('sk_test_fake'); // signature work is local crypto, never a network call, so it is not gated on state.fail
@@ -17,6 +17,11 @@ function fakeStripe() {
     calls,
     webhooks: real.webhooks,
     parseEventNotification: (...a) => real.parseEventNotification(...a),
+    prices: { retrieve: async (id) => {
+      state.priceReads.push(id);
+      if (state.fail || !prices[id]) throw new Error('Price unavailable');
+      return prices[id];
+    } },
     customers: { create: call(async () => ({ id: `cus_test${++state.customers}` })) },
     checkout: { sessions: {
       create: call(async () => ({ url: 'https://checkout.stripe.com/c/pay/test' })),

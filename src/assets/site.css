@@ -51,6 +51,7 @@ fieldset.starters{border:2px inset var(--edge);border-radius:8px;display:flex;fl
 .plan-options,.public-plans{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 .plan-choice{display:flex;align-items:center;gap:5px;min-height:38px;padding:4px 10px;border:2px solid var(--quilt);border-radius:8px;background:#fff;cursor:pointer}
 .plan-choice:has(:checked){border-color:#e0b800;background:#fff3a8}
+.plan-price{display:block;font:400 12px/1.4 var(--body);color:var(--ink)}
 .signup-plan>.plan-choice{font-size:15px;margin-bottom:8px}
 .signup-details,.offer-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px}
 .signup-fields{display:flex;flex-direction:column;gap:6px}

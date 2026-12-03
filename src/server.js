@@ -67,8 +67,8 @@ const cfg = {
   subdomainUrl: (name) => `${base.protocol}//${name}.${base.host}`,
   subdomainHost: (name) => `${name}.${base.hostname}`, // the same without scheme or port, as a hostname to match or show
 };
-cfg.supportPlans = cfg.SUPPORT_ON ? configuredPlans(cfg) : [];
-const supportPlan = (key) => cfg.supportPlans.find((plan) => plan.key === key);
+const supportPlans = cfg.SUPPORT_ON ? configuredPlans(cfg) : [];
+const supportPlan = (key) => supportPlans.find((plan) => plan.key === key);
 // a Site's address: its live Custom domain when it has one (set once src/domains.js is made, below)
 cfg.siteUrl = cfg.subdomainUrl;
 const COOKIE = cfg.SECURE ? '__Host-sid' : 'sid'; // __Host- stops member subdomains from overwriting it
@@ -160,6 +160,7 @@ const signedOut = (req, res) => (req.accepts(['html', 'json']) === 'json' ? res.
 // the supporter tier's rules (src/billing.js), only while it is switched on; app.setStripe swaps the Stripe client for tests
 const makeBilling = (stripe) => createBilling({ cfg, logins, stripe, webhookSecret: env.STRIPE_WEBHOOK_SECRET });
 let billing = cfg.SUPPORT_ON ? makeBilling(new Stripe(env.STRIPE_SECRET_KEY)) : null;
+const supportOffers = () => cfg.SUPPORT_ON ? billing.offers() : [];
 // every change to a site's folder goes through here (src/sitefiles.js)
 const files = createSiteFiles({ cfg, limitsFor, sendMail });
 // which names are taken, Held names and renames (src/names.js)
@@ -653,7 +654,9 @@ main.get('/terms', (req, res) => res.redirect(301, '/rules'));
 main.get('/privacy', (req, res) => res.send(V.privacy(req.ctx)));
 
 // ----- signup / login -----
-main.get('/signup', (req, res) => res.send(V.signup(req.ctx, null, { plan: supportPlan(req.query.plan)?.key })));
+const signupPage = async (req, res, m, v, status = 200) =>
+  res.status(status).send(V.signup(req.ctx, m, { ...v, offers: await supportOffers() }));
+main.get('/signup', (req, res) => signupPage(req, res, null, { plan: supportPlan(req.query.plan)?.key }));
 // full-page look at a starter layout, opened from the signup form
 main.get('/starters/:id', (req, res) => {
   if (!starters.valid(req.params.id)) return res.status(404).send(V.notices.noSuchStarter(req.ctx));
@@ -665,7 +668,7 @@ main.post('/signup', async (req, res) => {
   const password = String(req.body.password || '');
   const starter = starters.valid(req.body.starter) ? req.body.starter : starters.DEFAULT;
   const plan = supportPlan(req.body.plan)?.key || '';
-  const fail = (err, code = 400) => res.status(code).send(V.signup(req.ctx, { err }, { username, email, starter, plan, agree: !!req.body.agree }));
+  const fail = (err, code = 400) => signupPage(req, res, { err }, { username, email, starter, plan, agree: !!req.body.agree }, code);
   if (req.body.website) return res.send(V.notices.signupBot(req.ctx)); // bot
   if (!U.limit(`signup:${req.ip}`, 5, 3600000)) return fail('Too many signups from your connection. Try again in an hour.', 429);
   if (cfg.SUPPORT_ON && req.body.plan !== undefined && req.body.plan !== 'free' && !plan) {
@@ -1265,13 +1268,13 @@ main.post('/dashboard/delete-account', auth, async (req, res) => {
 });
 
 // ----- supporter tier (Stripe) -----
-main.get('/support', (req, res) => cfg.SUPPORT_ON
-  ? res.send(V.publicSupport(req.ctx))
+main.get('/support', async (req, res) => cfg.SUPPORT_ON
+  ? res.send(V.publicSupport(req.ctx, await supportOffers()))
   : res.status(404).send(V.notices.noSuchPage(req.ctx)));
 // supporting is per login: an extra site's page shows and pays for the login that owns it
-const supportPage = (req, res, m, status = 200) => res.status(status).send(V.support(req.ctx, m, {
+const supportPage = async (req, res, m, status = 200) => res.status(status).send(V.support(req.ctx, m, {
   until: supporterUntil(req.ctx.login), customer: !!req.ctx.login.stripe_customer_id, limits: limitsFor(req.ctx.user),
-  selected: supportPlan(req.ctx.login.signup_support_plan),
+  selected: req.ctx.login.signup_support_plan, offers: await supportOffers(),
 }));
 main.get('/dashboard/support', auth, (req, res) => (cfg.SUPPORT_ON || isSupporter(req.ctx.login) ? supportPage(req, res, msgOf(req)) : res.redirect('/dashboard')));
 // Stripe's hosted Checkout takes the card; the webhook above turns the perks on once it is paid
@@ -1283,7 +1286,7 @@ main.post('/dashboard/support', auth, requireCsrf, async (req, res) => {
   if (req.body.plan !== undefined && !supportPlan(req.body.plan)) {
     return supportPage(req, res, { err: 'That Supporter plan is unavailable. Choose an available plan or return to your pad.' }, 400);
   }
-  if (supportLimited(req, res)) return;
+  if (await supportLimited(req, res)) return;
   try {
     const go = await billing.checkout(req.ctx.login, req.body.plan);
     if (!req.session.current({ takenDown: true })) return res.redirect('/login'); // signed out while Stripe answered (a take-down ends every session too)
@@ -1291,13 +1294,13 @@ main.post('/dashboard/support', auth, requireCsrf, async (req, res) => {
     res.redirect(303, go.url);
   } catch (e) {
     console.error('stripe checkout failed:', e.message);
-    supportPage(req, res, { err: 'Stripe could not be reached. Nothing was charged; try again in a little while.' }, 502);
+    return supportPage(req, res, { err: 'Stripe could not be reached. Nothing was charged; try again in a little while.' }, 502);
   }
 });
 // Stripe's Customer Portal: cancel, change the card, see receipts
 main.post('/dashboard/support/portal', auth, requireCsrf, async (req, res) => {
   if (!billing) return res.redirect('/dashboard/support');
-  if (supportLimited(req, res)) return;
+  if (await supportLimited(req, res)) return;
   try {
     const url = await billing.portal(req.ctx.login);
     if (!req.session.current({ takenDown: true })) return res.redirect('/login');
@@ -1305,7 +1308,7 @@ main.post('/dashboard/support/portal', auth, requireCsrf, async (req, res) => {
     res.redirect(303, url);
   } catch (e) {
     console.error('stripe portal failed:', e.message);
-    supportPage(req, res, { err: 'Stripe could not be reached. Try again in a little while.' }, 502);
+    return supportPage(req, res, { err: 'Stripe could not be reached. Try again in a little while.' }, 502);
   }
 });
 

@@ -227,10 +227,11 @@ const pitch = (ctx, h, cta) => `<aside class="box perks"><img src="/img/pup-hero
 
 const offerIntro = (title, content) => `<div class="offer-intro"><div><h2>${title}</h2>${content}</div>
 <img src="/img/pup-hero.webp" alt="" width="180" height="143"></div>`;
+const planPrice = ({ amount, interval }) => amount ? `${esc(amount)} / ${interval}` : 'Price temporarily unavailable';
 
 const signup = (ctx, m, v = {}) => {
   const c = ctx.cfg;
-  const radio = (key, label = '') => `<input type="radio" name="plan" value="${key}"${(v.plan || 'free') === key ? ' checked' : ''}${label ? ` aria-label="Supporter ${label.toLowerCase()}"` : ''}>`;
+  const radio = (key, label = '') => `<input type="radio" name="plan" value="${key}"${(v.plan || 'free') === key ? ' checked' : ''}${label ? ` aria-label="Supporter ${label.toLowerCase()}" aria-describedby="signup-price-${key}"` : ''}>`;
   return layout(ctx, 'Sign up', `<form class="signup-form" method="post" action="/signup">${csrfField(ctx)}
 <section class="box offer-box">
 ${offerIntro(`Create your ${esc(c.SITE_NAME)}`, `<p>Make a little corner of the web your own.</p><p class="note">Already have a pad? <a href="/login">Log in</a>.</p>`)}
@@ -243,8 +244,9 @@ ${c.SUPPORT_ON ? `<fieldset class="signup-plans"><legend>Choose your plan</legen
 <div class="signup-plan">
 <h3><img src="/img/supporter.svg" alt="" width="20" height="20"> Supporter</h3>
 ${perks(c, true)}
-<div class="plan-options">${c.supportPlans.map(({ key, label }) => `<label class="plan-choice">${radio(key, label)} <b>${label}</b></label>`).join('')}</div>
-<p class="note">See the price in Stripe after confirming your email. <a href="/support">About Supporter</a></p>
+<div class="plan-options">${v.offers.map((plan) => `<label class="plan-choice">${radio(plan.key, plan.label)}
+<span><b>${plan.label}</b><span id="signup-price-${plan.key}" class="plan-price">${planPrice(plan)}</span></span></label>`).join('')}</div>
+<p class="note">Confirm your email first, then decide whether to pay on Stripe. <a href="/support">About Supporter</a></p>
 </div>
 </fieldset>` : `<p>Your free pad comes with ${c.QUOTA_MB} MB of space, a live preview editor, hit counter and guestbook.</p>`}
 </section>
@@ -762,15 +764,15 @@ const perks = (c, compact = false) => {
   ];
   return `<ul class="support-perks">${(compact ? items.slice(0, 2) : items).map((item) => `<li>${item}</li>`).join('')}</ul>`;
 };
-const supportTerms = `<p class="note">The price is shown at Stripe checkout. Your subscription renews each period until you cancel in your dashboard. See the <a href="/rules#supporter-terms">Supporter terms</a>.</p>`;
-const publicSupport = (ctx) => {
+const supportTerms = `<p class="note">Stripe shows your total before you pay. Your subscription renews each period until you cancel in your dashboard. See the <a href="/rules#supporter-terms">Supporter terms</a>.</p>`;
+const publicSupport = (ctx, offers) => {
   const c = ctx.cfg;
   return layout(ctx, 'Supporter', `<div class="public-support">
 <section class="box offer-box">${offerIntro(`Support ${esc(c.SITE_NAME)}`, `<p>Help keep our little corner of the web free. Supporters get extra room to make things and a few perks for their sites.</p>`)}</section>
 <div class="offer-columns">
 <section class="box"><h2>Become a Supporter</h2>
 <p>Choose how often to chip in. You can sign up for a free pad any time.</p>
-<div class="public-plans">${c.supportPlans.map(({ key, label }) => `<a class="btn" href="/signup?plan=${key}">Sign up for ${label.toLowerCase()} support</a>`).join('')}</div>
+<div class="public-plans">${offers.map((plan) => `<a class="btn" href="/signup?plan=${plan.key}">Sign up for ${plan.label.toLowerCase()} support<span class="plan-price">${planPrice(plan)}</span></a>`).join('')}</div>
 ${supportTerms}
 ${ctx.user ? '<p><a href="/dashboard/support">Support with your existing login</a></p>' : '<p>Already have a pad? <a href="/login">Log in</a> to support from your dashboard.</p>'}
 </section>
@@ -778,21 +780,23 @@ ${ctx.user ? '<p><a href="/dashboard/support">Support with your existing login</
 </div></div>`, { path: '/support', description: `Help keep ${c.SITE_NAME} free and get extra space, more sites and other Supporter perks.` });
 };
 
-const support = (ctx, m, { until, customer, limits, selected }) => {
+const support = (ctx, m, { until, customer, limits, selected, offers }) => {
   const c = ctx.cfg;
   const live = until > Date.now();
   const manage = customer ? `<form class="inline" method="post" action="/dashboard/support/portal">${csrfField(ctx)}<button>Manage billing, cancel or change card</button></form> <span class="note">on Stripe</span>` : '';
   const buy = (plan, label) => `<form method="post" action="/dashboard/support">${csrfField(ctx)}<input type="hidden" name="plan" value="${plan}"><button>${label}</button></form>`;
-  const offers = c.supportPlans.filter(({ key }) => key !== selected?.key).map(({ key, label }) =>
-    buy(key, `Become a supporter — ${label.toLowerCase()}`)).join('\n');
+  const choice = offers.find(({ key }) => key === selected);
+  const buttons = offers.filter((plan) => plan !== choice).map((plan) =>
+    buy(plan.key, `Become a supporter — ${plan.label.toLowerCase()}<span class="plan-price">${planPrice(plan)}</span>`)).join('\n');
   return layout(ctx, 'Support', two(`
 <section class="box">${crumbs('Support')}<h2>Support ${esc(c.SITE_NAME)}</h2>${msg(m)}
 <p>${esc(c.SITE_NAME)} is free and stays free. Supporters chip in for the server and get a few extras that cost us something to give.</p>
-${!live && selected ? `<div class="support-selection"><h3>${selected.label} Supporter</h3>
-<p>You chose ${selected.label.toLowerCase()} support at signup. Your pad is online and free to use while you decide.</p>
-<div class="acts">${buy(selected.key, 'Continue to Stripe')} <a href="/dashboard">Go to my pad</a></div></div>` : ''}
+${!live && choice ? `<div class="support-selection"><h3>${choice.label} Supporter</h3>
+<p><b>${planPrice(choice)}</b></p>
+<p>You chose ${choice.label.toLowerCase()} support at signup. Your pad is online and free to use while you decide.</p>
+<div class="acts">${buy(choice.key, 'Continue to Stripe')} <a href="/dashboard">Go to my pad</a></div></div>` : ''}
 ${perks(c)}
-${!live && c.SUPPORT_ON ? `${offers ? `<div class="acts">${offers}</div>` : ''}<div class="mt">${supportTerms}</div>` : ''}</section>`,
+${!live && c.SUPPORT_ON ? `${buttons ? `<div class="acts">${buttons}</div>` : ''}<div class="mt">${supportTerms}</div>` : ''}</section>`,
 aside('Your pad now', `${live ? `<p class="ok" role="status">You are a supporter until ${date(until)}. Thank you!</p>`
     : until ? `<p class="note">Your support ended ${date(until)}. Nothing was deleted: files over the free ${c.QUOTA_MB} MB stay online, and uploads wait until your site is back under it.</p>` : ''}
 <div class="meter"><div class="k">Space</div><div class="v">${limits.quotaMB} MB</div></div>

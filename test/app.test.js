@@ -28,8 +28,16 @@ const log = console.log;
 console.log = (...a) => { const s = a.join(' '); if (s.startsWith('[mail not configured]')) mail.push(s); else log(...a); };
 
 const app = require('../src/server');
+const { fakeStripe } = require('./fake-stripe');
 // Stripe's API is never called: the app gets an in-memory Stripe, and webhooks are signed for real
-const stripe = require('./fake-stripe').fakeStripe();
+const fixedPrice = (unit_amount, interval) => ({
+  active: true, currency: 'usd', billing_scheme: 'per_unit', unit_amount,
+  recurring: { interval, interval_count: 1, usage_type: 'licensed' },
+});
+const stripe = fakeStripe({ prices: {
+  price_test: fixedPrice(500, 'month'),
+  price_test_year: fixedPrice(4800, 'year'),
+} });
 const { state: fake, calls: stripeCalls } = stripe;
 app.setStripe(stripe);
 const { db } = require('../src/db');
@@ -311,6 +319,8 @@ test('the public Supporter offer is discoverable and signup only preselects a va
   const offer = await req('get', '/support');
   assert.equal(offer.status, 200);
   assert.match(offer.text, /3 MB of space and files up to 2 MB/);
+  assert.match(offer.text, /USD\s+5\.00 \/ month/);
+  assert.match(offer.text, /USD\s+48\.00 \/ year/);
   assert.match(offer.text, /\/rules#supporter-terms/);
   assert.match(offer.text, /href="\/login"/);
   assert.doesNotMatch(offer.text, /Your pad now|Manage billing|name="_csrf"/);
@@ -323,6 +333,8 @@ test('the public Supporter offer is discoverable and signup only preselects a va
   for (const url of ['/signup', '/signup?plan=unknown', '/signup?plan=annual&plan=monthly']) {
     const form = await req('get', url);
     assert.match(form.text, /name="plan" value="free" checked/);
+    assert.match(form.text, /USD\s+5\.00 \/ month/);
+    assert.match(form.text, /USD\s+48\.00 \/ year/);
     assert.match(form.text, /href="\/support">About Supporter/);
   }
   for (const [method, url] of [['get', '/dashboard/support'], ['post', '/dashboard/support'], ['post', '/dashboard/support/portal']]) {
@@ -337,6 +349,7 @@ test('a signup keeps its Supporter selection on validation errors and rejects un
   const invalid = await send({ password: 'short', plan: 'annual' });
   assert.equal(invalid.status, 400);
   assert.match(invalid.text, /name="plan" value="annual" checked/);
+  assert.match(invalid.text, /USD\s+48\.00 \/ year/);
   assert.match(invalid.text, /name="starter" value="notebook" checked/);
   assert.match(invalid.text, /name="agree" value="1" checked/);
   const messages = mail.length;
@@ -349,6 +362,22 @@ test('a signup keeps its Supporter selection on validation errors and rejects un
   assert.equal((await send({ password: 'longpassword1', plan: 'free' })).status, 200);
   const confirmed = await req('get', `/verify?token=${lastLink('verify')}&plan=annual`);
   assert.equal(confirmed.headers.location, '/dashboard');
+});
+
+test('a failed Stripe price lookup leaves Free signup usable and shows the other price', async () => {
+  app.setStripe(fakeStripe({ prices: { price_test_year: fixedPrice(4800, 'year') } }));
+  try {
+    const form = await req('get', '/signup');
+    assert.equal(form.status, 200);
+    assert.match(form.text, /name="plan" value="free" checked/);
+    assert.match(form.text, /Price temporarily unavailable/);
+    assert.match(form.text, /USD\s+48\.00 \/ year/);
+    assert.equal((await signup('no-monthly-price', 'no-monthly-price@example.com')).status, 200);
+    const confirmed = await req('get', `/verify?token=${lastLink('verify')}`);
+    assert.equal(confirmed.headers.location, '/dashboard');
+  } finally {
+    app.setStripe(stripe);
+  }
 });
 
 test('a resent confirmation carries the signup plan into a new browser without opening checkout', async () => {
@@ -371,6 +400,7 @@ test('a resent confirmation carries the signup plan into a new browser without o
   assert.equal(repeat.headers['set-cookie'], undefined);
   const page = await req('get', confirmed.headers.location).set('Cookie', cookie);
   assert.match(page.text, /You chose monthly support at signup/);
+  assert.match(page.text, /USD\s+5\.00 \/ month/);
   assert.match(page.text, /name="plan" value="monthly"><button>Continue to Stripe/);
   assert.match(page.text, /href="\/dashboard">Go to my pad/);
   assert.doesNotMatch(page.text, /You are a supporter until|Manage billing/);

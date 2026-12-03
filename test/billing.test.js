@@ -46,6 +46,31 @@ function thinEvent(stripe, type, object, { secret = SECRET } = {}) {
   return make(stripe).receive(Buffer.from(payload), signer.generateTestHeaderString({ payload, secret }));
 }
 
+test('offers read the configured Stripe prices once across concurrent pages and format their currencies', async () => {
+  const price = (currency, unit_amount, interval) => ({
+    active: true, currency, unit_amount, billing_scheme: 'per_unit',
+    recurring: { usage_type: 'licensed', interval, interval_count: 1 },
+  });
+  const stripe = fakeStripe({ prices: {
+    price_month: price('jpy', 500, 'month'),
+    price_year: price('isk', 480000, 'year'),
+  } });
+  const billing = make(stripe);
+  const [signup, support] = await Promise.all([billing.offers(), billing.offers()]);
+  assert.deepEqual(signup, support);
+  assert.deepEqual(signup.map(({ key, amount }) => [key, amount.replace(/\s/u, ' ')]), [
+    ['monthly', 'JPY 500'],
+    ['annual', 'ISK 4,800'],
+  ]);
+  assert.deepEqual(await billing.offers(), signup);
+  assert.deepEqual(stripe.state.priceReads, ['price_month', 'price_year']);
+
+  for (const [flag, key] of [['PRICE_ID', 'annual'], ['PRICE_ID_ANNUAL', 'monthly']]) {
+    const only = await make(stripe, { ...cfg, [flag]: '' }).offers();
+    assert.deepEqual(only.map((plan) => plan.key), [key]);
+  }
+});
+
 test('checkout makes the login one Stripe customer, picks the plan price, and opens Checkout', async () => {
   const stripe = fakeStripe();
   const billing = make(stripe);
