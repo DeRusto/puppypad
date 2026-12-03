@@ -35,11 +35,40 @@ button.danger{background:#c0392b;color:#fff;border-color:#e9a59d}
 .ok{background:#dff7df;color:#0b4d0b;border:2px solid #1a8f1a;padding:6px 10px}
 .hp{position:absolute;left:-9999px}
 fieldset.starters{border:2px inset var(--edge);border-radius:8px;display:flex;flex-direction:column;gap:6px;padding:8px 10px}fieldset.starters legend{font-size:13px;color:var(--blue)}
-/* the signup form: starters as a grid of cards, the picked one wears the yellow */
-form.stack.wide{max-width:none}form.stack.wide input:not([type=radio]):not([type=checkbox]){max-width:460px}
-form.stack.wide fieldset.starters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:6px 0}
-form.stack.wide fieldset.starters>label{display:flex;gap:8px;align-items:flex-start;background:#fff;border:2px solid var(--quilt);border-radius:8px;padding:8px 10px;color:var(--ink);cursor:pointer}
-form.stack.wide fieldset.starters>label:has(:checked){border-color:#e0b800;background:#fffbd6}
+.signup-form,.public-support{display:grid;gap:14px;max-width:960px;margin-inline:auto}
+.offer-box{padding:14px 22px 18px}
+.offer-intro{display:flex;align-items:center;justify-content:space-between;gap:14px}
+.offer-intro h2{font-size:clamp(24px,4vw,36px);border:0;padding:0;margin-bottom:6px}
+.offer-intro p{max-width:54ch;margin-bottom:6px}
+.offer-intro img{width:132px;height:auto;flex:none}
+.signup-plans{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);gap:10px;border:0;margin:0;padding:0;min-width:0}
+.signup-plans legend{font:700 18px var(--display);color:var(--blue);padding:0 0 6px}
+.signup-plan{background:#fff;border:2px solid var(--quilt);border-radius:10px;padding:10px 12px}
+.signup-plan:has(:checked){border-color:#e0b800;background:#fffdf0}
+.signup-plan h3{display:flex;align-items:center;gap:6px;margin:0}
+.signup-plan p:last-child{margin-bottom:0}
+.signup-plan .support-perks{margin:4px 0 8px;font-size:13px}
+.plan-options,.public-plans{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
+.plan-choice{display:flex;align-items:center;gap:5px;min-height:38px;padding:4px 10px;border:2px solid var(--quilt);border-radius:8px;background:#fff;cursor:pointer}
+.plan-choice:has(:checked){border-color:#e0b800;background:#fff3a8}
+.plan-price{display:block;font:400 12px/1.4 var(--body);color:var(--ink)}
+.signup-plan>.plan-choice{font-size:15px;margin-bottom:8px}
+.signup-details,.offer-columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:14px}
+.signup-fields{display:flex;flex-direction:column;gap:6px}
+.signup-fields h2,.signup-fields p:last-child{margin-bottom:0}
+.signup-fields fieldset.starters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0;padding:0;border:0;min-width:0}
+.signup-fields fieldset.starters>label{display:flex;gap:6px;align-items:flex-start;background:#fff;border:2px solid var(--quilt);border-radius:8px;padding:6px 8px;color:var(--ink);cursor:pointer}
+.signup-fields fieldset.starters>label:has(:checked){border-color:#e0b800;background:#fffbd6}
+.support-perks{padding-inline-start:21px}
+.offer-columns .support-perks{margin:0}
+.offer-columns .support-perks li+li{margin-top:6px}
+.support-selection{background:#fffbd6;border:2px solid #e0b800;border-radius:8px;padding:10px 12px;margin:0 0 12px}
+.support-selection h3{margin-top:0}
+@media (max-width:640px){
+  .offer-box{padding:12px}
+  .offer-intro img{width:78px}
+  .signup-plans,.signup-details,.offer-columns,.signup-fields fieldset.starters{grid-template-columns:1fr}
+}
 label.check{color:var(--ink)}
 .perks{text-align:center}.perks img{width:160px;height:auto}.perks .stamps{justify-content:center}
 .scroll{overflow-x:auto}
@@ -126,5 +155,5 @@ summary{cursor:pointer;font:700 15px var(--display);color:var(--blue)}details>:n
 .chip{font:700 12px var(--display);background:var(--pee);border:2px solid #e0b800;border-radius:6px;padding:1px 8px}
 .chip[hidden]{display:none}
 .edform{display:flex;flex-direction:column;gap:8px}
-@media (max-width:760px){form.stack.wide fieldset.starters{grid-template-columns:1fr}.perks img{width:120px}.split,.cols,.sotw{grid-template-columns:1fr}.split>img{display:none}.split>img.wave{display:block;max-width:160px;margin:0 auto}.split .grid{grid-template-columns:repeat(2,minmax(0,1fr))}.status{grid-template-columns:1fr}.status.four{grid-template-columns:repeat(2,minmax(0,1fr))}.edbar .acts{margin-left:0}}
+@media (max-width:760px){.perks img{width:120px}.split,.cols,.sotw{grid-template-columns:1fr}.split>img{display:none}.split>img.wave{display:block;max-width:160px;margin:0 auto}.split .grid{grid-template-columns:repeat(2,minmax(0,1fr))}.status{grid-template-columns:1fr}.status.four{grid-template-columns:repeat(2,minmax(0,1fr))}.edbar .acts{margin-left:0}}
 .qr{width:200px;max-width:100%;margin:8px 0}

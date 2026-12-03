@@ -26,6 +26,7 @@ const { createNames } = require('./names');
 const { createSocial, WITH_FOLLOWERS, NOTE_KINDS } = require('./social');
 const { createGuestbook } = require('./guestbook');
 const { createBilling, BadSignature } = require('./billing');
+const { configuredPlans } = require('./support-plans');
 const { createDomains } = require('./domains');
 
 // ---------- config ----------
@@ -66,6 +67,8 @@ const cfg = {
   subdomainUrl: (name) => `${base.protocol}//${name}.${base.host}`,
   subdomainHost: (name) => `${name}.${base.hostname}`, // the same without scheme or port, as a hostname to match or show
 };
+const supportPlans = cfg.SUPPORT_ON ? configuredPlans(cfg) : [];
+const supportPlan = (key) => supportPlans.find((plan) => plan.key === key);
 // a Site's address: its live Custom domain when it has one (set once src/domains.js is made, below)
 cfg.siteUrl = cfg.subdomainUrl;
 const COOKIE = cfg.SECURE ? '__Host-sid' : 'sid'; // __Host- stops member subdomains from overwriting it
@@ -157,6 +160,7 @@ const signedOut = (req, res) => (req.accepts(['html', 'json']) === 'json' ? res.
 // the supporter tier's rules (src/billing.js), only while it is switched on; app.setStripe swaps the Stripe client for tests
 const makeBilling = (stripe) => createBilling({ cfg, logins, stripe, webhookSecret: env.STRIPE_WEBHOOK_SECRET });
 let billing = cfg.SUPPORT_ON ? makeBilling(new Stripe(env.STRIPE_SECRET_KEY)) : null;
+const supportOffers = () => cfg.SUPPORT_ON ? billing.offers() : [];
 // every change to a site's folder goes through here (src/sitefiles.js)
 const files = createSiteFiles({ cfg, limitsFor, sendMail });
 // which names are taken, Held names and renames (src/names.js)
@@ -421,13 +425,13 @@ main.use(bodyDefault);
 
 // CSRF: every POST must come from this origin; logged-in POSTs also need the session token
 const csrfOk = (req) => !req.session || req.session.csrfOk(req.body);
+const requireCsrf = (req, res, next) => csrfOk(req) ? next() : res.status(403).type('text').send('Form expired. Go back, reload and try again.');
 main.use((req, res, next) => {
   if (req.method !== 'POST') return next();
   const origin = req.headers.origin;
   if (origin && origin !== cfg.BASE_URL) return res.status(403).type('text').send('Cross-site request blocked');
   // multipart bodies are not parsed yet here, so their token is checked by bodyCheck once multer has run
-  if (!req.is('multipart/form-data') && !csrfOk(req)) return res.status(403).type('text').send('Form expired. Go back, reload and try again.');
-  next();
+  return req.is('multipart/form-data') ? next() : requireCsrf(req, res, next);
 });
 // after multer, for every multipart route (upload, import, the API's upload): the body's CSRF token, then whether the
 // Session is still good, since the body can take long to arrive. 'csrf', 'signedOut' or 'ok'
@@ -468,6 +472,7 @@ main.get('/robots.txt', (req, res) => res.type('text/plain').send(
   `User-agent: *\nAllow: /\nDisallow: /dashboard\nDisallow: /admin\nDisallow: /internal/\n\nSitemap: ${cfg.BASE_URL}/sitemap.xml\n`));
 main.get('/sitemap.xml', (req, res) => {
   const urls = [['/', null], ['/browse', null], ['/rules', null], ['/privacy', null],
+    ...(cfg.SUPPORT_ON ? [['/support', null]] : []),
     ...db.prepare(`SELECT username, updated_at FROM users WHERE ${listedWhere()} ORDER BY updated_at DESC`).all()
       .map((u) => [`/site/${u.username}`, new Date(u.updated_at).toISOString().slice(0, 10)])];
   res.set('Cache-Control', 'public, max-age=3600').type('application/xml').send(
@@ -649,7 +654,9 @@ main.get('/terms', (req, res) => res.redirect(301, '/rules'));
 main.get('/privacy', (req, res) => res.send(V.privacy(req.ctx)));
 
 // ----- signup / login -----
-main.get('/signup', (req, res) => res.send(V.signup(req.ctx)));
+const signupPage = async (req, res, m, v, status = 200) =>
+  res.status(status).send(V.signup(req.ctx, m, { ...v, offers: await supportOffers() }));
+main.get('/signup', (req, res) => signupPage(req, res, null, { plan: supportPlan(req.query.plan)?.key }));
 // full-page look at a starter layout, opened from the signup form
 main.get('/starters/:id', (req, res) => {
   if (!starters.valid(req.params.id)) return res.status(404).send(V.notices.noSuchStarter(req.ctx));
@@ -660,9 +667,13 @@ main.post('/signup', async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase();
   const password = String(req.body.password || '');
   const starter = starters.valid(req.body.starter) ? req.body.starter : starters.DEFAULT;
-  const fail = (err, code = 400) => res.status(code).send(V.signup(req.ctx, { err }, { username, email, starter }));
+  const plan = supportPlan(req.body.plan)?.key || '';
+  const fail = (err, code = 400) => signupPage(req, res, { err }, { username, email, starter, plan, agree: !!req.body.agree }, code);
   if (req.body.website) return res.send(V.notices.signupBot(req.ctx)); // bot
   if (!U.limit(`signup:${req.ip}`, 5, 3600000)) return fail('Too many signups from your connection. Try again in an hour.', 429);
+  if (cfg.SUPPORT_ON && req.body.plan !== undefined && req.body.plan !== 'free' && !plan) {
+    return fail('That Supporter plan is unavailable. Choose an available plan or sign up for Free.');
+  }
   if (!U.validUsername(username)) return fail('That site name is not available. Use 3-30 lowercase letters, numbers or hyphens.');
   if (!validEmail(email)) return fail('That email address does not look right.');
   if (password.length < 10 || password.length > 200) return fail('Use a password with at least 10 characters.');
@@ -674,8 +685,8 @@ main.post('/signup', async (req, res) => {
   const t = now();
   let id;
   try {
-    id = db.prepare('INSERT INTO users (username, email, pw_hash, signup_ip, starter, quota_mb, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)')
-      .run(username, email, pwHash, req.ip, starter, cfg.QUOTA_MB, t, t).lastInsertRowid;
+    id = db.prepare('INSERT INTO users (username, email, pw_hash, signup_ip, starter, quota_mb, signup_support_plan, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(username, email, pwHash, req.ip, starter, cfg.QUOTA_MB, plan, t, t).lastInsertRowid;
   } catch (err) {
     // a twin signup for the same name or email landed while the human check ran, so the checks above are stale;
     // anything that is not a constraint violation (a locked or full db) is a server error, not a conflict
@@ -692,14 +703,21 @@ main.post('/signup', async (req, res) => {
     `Welcome! Confirm your email to put ${username}.${cfg.BASE_HOST} online:\n\n${cfg.BASE_URL}/verify?token=${makeToken(id, 'verify', 2 * DAY)}\n\nIf you did not sign up, ignore this message.`);
   res.send(V.notices.signupSent(req.ctx, email));
 });
+// Spend the link and put the site online together. Issue the Session only after confirmation commits.
+const confirmSignup = db.transaction((token) => {
+  const user = useToken(token, 'verify');
+  if (user && !user.verified) {
+    db.prepare('UPDATE users SET verified = 1, updated_at = ?, shot_dirty = 1 WHERE id = ?').run(now(), user.id);
+    db.prepare("INSERT INTO events (user_id, kind, created_at) VALUES (?, 'join', ?)").run(user.id, now());
+  }
+  return user;
+});
 main.get('/verify', (req, res) => {
-  const user = useToken(req.query.token, 'verify');
+  const user = confirmSignup(req.query.token);
   if (!user) return res.status(400).send(V.notices.signupLinkExpired(req.ctx));
-  db.prepare('UPDATE users SET verified = 1, updated_at = ?, shot_dirty = 1 WHERE id = ?').run(now(), user.id);
-  if (!user.verified) db.prepare("INSERT INTO events (user_id, kind, created_at) VALUES (?, 'join', ?)").run(user.id, now());
-  if (user.totp_secret) return res.redirect('/login'); // an old signup link must not skip the second factor
+  if (user.verified || user.totp_secret) return res.redirect('/login');
   startSession(res, user.id);
-  res.redirect('/dashboard');
+  res.redirect(supportPlan(user.signup_support_plan) ? '/dashboard/support' : '/dashboard');
 });
 main.get('/login', (req, res) => res.send(V.login(req.ctx)));
 main.post('/login', async (req, res) => {
@@ -716,7 +734,7 @@ main.post('/login', async (req, res) => {
   if (!cur || cur.pw_hash !== user.pw_hash) {
     return res.status(401).send(V.login(req.ctx, { err: 'Wrong site name, email or password.' }, { username }));
   }
-  if (!user.verified) {
+  if (!cur.verified) {
     if (U.limit(`reverify:${user.id}`, 3, 3600000)) {
       await sendMail(user.email, `Confirm your ${cfg.SITE_NAME} site`, `Confirm your email:\n\n${cfg.BASE_URL}/verify?token=${makeToken(user.id, 'verify', 2 * DAY)}`);
     }
@@ -1250,17 +1268,25 @@ main.post('/dashboard/delete-account', auth, async (req, res) => {
 });
 
 // ----- supporter tier (Stripe) -----
+main.get('/support', async (req, res) => cfg.SUPPORT_ON
+  ? res.send(V.publicSupport(req.ctx, await supportOffers()))
+  : res.status(404).send(V.notices.noSuchPage(req.ctx)));
 // supporting is per login: an extra site's page shows and pays for the login that owns it
-const supportPage = (req, res, m, status = 200) => res.status(status).send(V.support(req.ctx, m, {
+const supportPage = async (req, res, m, status = 200) => res.status(status).send(V.support(req.ctx, m, {
   until: supporterUntil(req.ctx.login), customer: !!req.ctx.login.stripe_customer_id, limits: limitsFor(req.ctx.user),
+  selected: req.ctx.login.signup_support_plan, offers: await supportOffers(),
 }));
 main.get('/dashboard/support', auth, (req, res) => (cfg.SUPPORT_ON || isSupporter(req.ctx.login) ? supportPage(req, res, msgOf(req)) : res.redirect('/dashboard')));
 // Stripe's hosted Checkout takes the card; the webhook above turns the perks on once it is paid
 // every try is a few Stripe calls, so they share a limit with the portal below
 const supportLimited = (req, res) => !U.limit(`support:${req.ctx.login.id}`, 10, 900000) && supportPage(req, res, { err: 'Too many attempts. Wait 15 minutes and try again.' }, 429);
-main.post('/dashboard/support', auth, async (req, res) => {
+// These forms never parse multipart bodies, which the shared CSRF middleware leaves to upload routes.
+main.post('/dashboard/support', auth, requireCsrf, async (req, res) => {
   if (!billing) return res.redirect('/dashboard');
-  if (supportLimited(req, res)) return;
+  if (req.body.plan !== undefined && !supportPlan(req.body.plan)) {
+    return supportPage(req, res, { err: 'That Supporter plan is unavailable. Choose an available plan or return to your pad.' }, 400);
+  }
+  if (await supportLimited(req, res)) return;
   try {
     const go = await billing.checkout(req.ctx.login, req.body.plan);
     if (!req.session.current({ takenDown: true })) return res.redirect('/login'); // signed out while Stripe answered (a take-down ends every session too)
@@ -1268,13 +1294,13 @@ main.post('/dashboard/support', auth, async (req, res) => {
     res.redirect(303, go.url);
   } catch (e) {
     console.error('stripe checkout failed:', e.message);
-    supportPage(req, res, { err: 'Stripe could not be reached. Nothing was charged; try again in a little while.' }, 502);
+    return supportPage(req, res, { err: 'Stripe could not be reached. Nothing was charged; try again in a little while.' }, 502);
   }
 });
 // Stripe's Customer Portal: cancel, change the card, see receipts
-main.post('/dashboard/support/portal', auth, async (req, res) => {
+main.post('/dashboard/support/portal', auth, requireCsrf, async (req, res) => {
   if (!billing) return res.redirect('/dashboard/support');
-  if (supportLimited(req, res)) return;
+  if (await supportLimited(req, res)) return;
   try {
     const url = await billing.portal(req.ctx.login);
     if (!req.session.current({ takenDown: true })) return res.redirect('/login');
@@ -1282,7 +1308,7 @@ main.post('/dashboard/support/portal', auth, async (req, res) => {
     res.redirect(303, url);
   } catch (e) {
     console.error('stripe portal failed:', e.message);
-    supportPage(req, res, { err: 'Stripe could not be reached. Try again in a little while.' }, 502);
+    return supportPage(req, res, { err: 'Stripe could not be reached. Try again in a little while.' }, 502);
   }
 });
 

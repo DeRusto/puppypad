@@ -3,15 +3,54 @@
 // (test/fake-stripe.js). Routes keep sign-in, the form token, whether the tier is on, and the pages and status codes.
 const { db } = require('./db');
 const { keyedQueue } = require('./util');
+const { configuredPlans } = require('./support-plans');
 
 const GRACE = 3 * 86400000; // Stripe retries a failed renewal for a few days before giving up
 const LIVE = ['active', 'trialing', 'past_due', 'incomplete']; // a second subscription is refused while one of these exists
 const ENDED = ['canceled', 'incomplete_expired']; // nothing left to cancel
+const NO_MINOR_UNIT = new Set('BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF VND VUV XAF XOF XPF'.split(' '));
 class BadSignature extends Error {}
+
+// Checkout buys one unit per billing period. Quote only active, fixed prices with that same cadence.
+function offerAmount(price, interval) {
+  const { active, billing_scheme, currency, recurring, transform_quantity, unit_amount } = price;
+  if (!active || billing_scheme !== 'per_unit' || transform_quantity || !Number.isSafeInteger(unit_amount) || unit_amount < 0
+      || recurring?.usage_type !== 'licensed' || recurring.interval !== interval || recurring.interval_count !== 1) return '';
+  // Stripe's special cases (https://docs.stripe.com/currencies): ISK and UGX use two API decimals
+  // but charge whole amounts. HUF keeps two decimals for charges even though payouts use whole amounts.
+  const code = currency.toUpperCase();
+  const format = (options) => new Intl.NumberFormat('en-US', { style: 'currency', currency: code, currencyDisplay: 'code', ...options });
+  if (code === 'ISK' || code === 'UGX') return format({ maximumFractionDigits: 0, minimumFractionDigits: 0 }).format(unit_amount / 100);
+  const digits = NO_MINOR_UNIT.has(code) ? 0 : Math.max(2, format().resolvedOptions().maximumFractionDigits);
+  return format({ minimumFractionDigits: digits, maximumFractionDigits: digits }).format(unit_amount / 10 ** digits);
+}
 
 // cfg for the prices and base URL; logins (src/logins.js) so an extra site pays for its login
 function createBilling({ cfg, logins, stripe, webhookSecret }) {
   const byId = db.prepare('SELECT * FROM users WHERE id = ?');
+  const plans = configuredPlans(cfg);
+
+  // Signup and both Supporter pages share cached, public-only prices. Coalesce simultaneous reads
+  // and retry unquoted prices sooner so a Stripe outage doesn't hold up free signups.
+  let cachedOffers;
+  let offersExpire = 0;
+  function offers() {
+    if (Date.now() < offersExpire) return cachedOffers;
+    offersExpire = Infinity;
+    cachedOffers = Promise.all(plans.map(async ({ key, label, interval, price }) => {
+      let amount = '';
+      try {
+        amount = offerAmount(await stripe.prices.retrieve(price, {}, { timeout: 1500, maxNetworkRetries: 0 }), interval);
+      } catch (e) {
+        console.error('stripe price lookup failed:', e.message);
+      }
+      return { key, label, interval, amount };
+    })).then((results) => {
+      offersExpire = Date.now() + (results.every(({ amount }) => amount) ? 300000 : 30000);
+      return results;
+    });
+    return cachedOffers;
+  }
 
   // a subscription's state sets supporter_until: paid up to the period's end (plus a few days for a late renewal), or over now
   async function apply(sub) {
@@ -33,7 +72,10 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
       }
       until = Math.min(login.supporter_until, Date.now());
     }
-    db.prepare('UPDATE users SET supporter_until = COALESCE(?, supporter_until) WHERE id = ?').run(until, login.id);
+    // Keep the signup choice available through canceled and failed checkouts. A confirmed subscription fulfills it.
+    db.prepare(`UPDATE users SET supporter_until = COALESCE(@until, supporter_until),
+      signup_support_plan = CASE WHEN @fulfilled THEN '' ELSE signup_support_plan END WHERE id = @id`)
+      .run({ until, fulfilled: Number(['active', 'trialing'].includes(sub.status) && until > Date.now()), id: login.id });
   }
 
   // { url } to send the member to Stripe Checkout, or { already: true } while they support or a subscription is live.
@@ -60,7 +102,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
       if (LIVE.includes(sub.status)) return { already: true };
     }
     // the support page offers monthly, plus yearly while a yearly price is set; a choice that is not on offer takes the default price
-    const price = plan === 'annual' ? (cfg.PRICE_ID_ANNUAL || cfg.PRICE_ID) : (cfg.PRICE_ID || cfg.PRICE_ID_ANNUAL);
+    const price = (plans.find(({ key }) => key === plan) || plans[0]).price;
     const openIds = [];
     for await (const open of stripe.checkout.sessions.list({ customer: login.stripe_customer_id, status: 'open', limit: 100, expand: ['data.line_items'] })) {
       if (open.line_items?.data[0]?.price?.id === price) return { url: open.url };
@@ -129,7 +171,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
   }
 
   const pendingCheckouts = queues.size; // for tests: logins with a checkout running or waiting
-  return { checkout, portal, receive, cancel, pendingCheckouts };
+  return { offers, checkout, portal, receive, cancel, pendingCheckouts };
 }
 
 module.exports = { createBilling, BadSignature };

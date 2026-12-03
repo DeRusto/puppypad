@@ -35,6 +35,24 @@ let ipN = 0;
 const ip = () => `10.1.${(ipN >> 8) & 255}.${ipN++ & 255}`;
 const req = (method, url, host = 'pad.test') => request(app)[method](url).set('Host', host).set('X-Forwarded-For', ip());
 const lastLink = (kind) => mail.join('\n').match(new RegExp(`${kind}\\?token=([\\w-]+)`, 'g')).pop().split('=')[1];
+test('with billing off signup stays free and there is no public Supporter offer', async () => {
+  assert.equal((await req('get', '/support')).status, 404);
+  assert.doesNotMatch((await req('get', '/')).text, /href="\/support"/);
+  assert.doesNotMatch((await req('get', '/sitemap.xml')).text, /\/support</);
+  assert.doesNotMatch((await req('get', '/signup?plan=annual')).text, /name="plan"/);
+  const signup = await req('post', '/signup').type('form').send({
+    username: 'billing-off', email: 'billing-off@example.com', password: 'longpassword1', agree: '1', plan: 'annual',
+  });
+  assert.equal(signup.status, 200);
+  const verified = await req('get', `/verify?token=${lastLink('verify')}`);
+  assert.equal(verified.headers.location, '/dashboard');
+  const cookie = verified.headers['set-cookie'][0].split(';')[0];
+  const dashboard = await req('get', '/dashboard').set('Cookie', cookie);
+  const csrf = dashboard.text.match(/name="_csrf" value="([^"]+)"/)[1];
+  assert.equal((await req('get', '/dashboard/support').set('Cookie', cookie)).headers.location, '/dashboard');
+  assert.equal((await req('post', '/dashboard/support').set('Cookie', cookie).type('form').send({ _csrf: csrf, plan: 'annual' })).headers.location, '/dashboard');
+});
+
 const row = (name) => db.prepare('SELECT * FROM users WHERE username = ?').get(name);
 async function member(username, { supporter = true } = {}) {
   await req('post', '/signup').type('form').send({ username, email: `${username}@example.com`, password: 'longpassword1', agree: '1' });

@@ -28,8 +28,16 @@ const log = console.log;
 console.log = (...a) => { const s = a.join(' '); if (s.startsWith('[mail not configured]')) mail.push(s); else log(...a); };
 
 const app = require('../src/server');
+const { fakeStripe } = require('./fake-stripe');
 // Stripe's API is never called: the app gets an in-memory Stripe, and webhooks are signed for real
-const stripe = require('./fake-stripe').fakeStripe();
+const fixedPrice = (unit_amount, interval) => ({
+  active: true, currency: 'usd', billing_scheme: 'per_unit', unit_amount,
+  recurring: { interval, interval_count: 1, usage_type: 'licensed' },
+});
+const stripe = fakeStripe({ prices: {
+  price_test: fixedPrice(500, 'month'),
+  price_test_year: fixedPrice(4800, 'year'),
+} });
 const { state: fake, calls: stripeCalls } = stripe;
 app.setStripe(stripe);
 const { db } = require('../src/db');
@@ -303,6 +311,122 @@ test('signup offers starter layouts and writes the one picked', async () => {
   // anything unknown falls back to the classic
   await req('post', '/signup').type('form').send({ username: 'oddball', email: 'oddball@example.com', password: 'longpassword1', agree: '1', starter: '../../etc/passwd' });
   assert.match(fs.readFileSync(path.join(process.env.DATA_DIR, 'sites', 'oddball', 'index.html'), 'utf8'), /oddball's Pad/);
+});
+
+test('the public Supporter offer is discoverable and signup only preselects a valid frequency', async () => {
+  const home = await req('get', '/');
+  assert.match(home.text, /href="\/support">Supporter/);
+  const offer = await req('get', '/support');
+  assert.equal(offer.status, 200);
+  assert.match(offer.text, /3 MB of space and files up to 2 MB/);
+  assert.match(offer.text, /USD\s+5\.00 \/ month/);
+  assert.match(offer.text, /USD\s+48\.00 \/ year/);
+  assert.match(offer.text, /\/rules#supporter-terms/);
+  assert.match(offer.text, /href="\/login"/);
+  assert.doesNotMatch(offer.text, /Your pad now|Manage billing|name="_csrf"/);
+
+  for (const key of ['monthly', 'annual']) {
+    const url = `/signup?plan=${key}`;
+    assert.ok(offer.text.includes(`href="${url}"`));
+    assert.match((await req('get', url)).text, new RegExp(`name="plan" value="${key}" checked`));
+  }
+  for (const url of ['/signup', '/signup?plan=unknown', '/signup?plan=annual&plan=monthly']) {
+    const form = await req('get', url);
+    assert.match(form.text, /name="plan" value="free" checked/);
+    assert.match(form.text, /USD\s+5\.00 \/ month/);
+    assert.match(form.text, /USD\s+48\.00 \/ year/);
+    assert.match(form.text, /href="\/support">About Supporter/);
+  }
+  for (const [method, url] of [['get', '/dashboard/support'], ['post', '/dashboard/support'], ['post', '/dashboard/support/portal']]) {
+    assert.equal((await req(method, url)).headers.location, '/login');
+  }
+  assert.equal((await req('get', '/dashboard/support/portal')).status, 404);
+});
+
+test('a signup keeps its Supporter selection on validation errors and rejects unavailable choices', async () => {
+  const details = { username: 'signup-options', email: 'signup-options@example.com', agree: '1', starter: 'notebook' };
+  const send = (fields) => req('post', '/signup').type('form').send({ ...details, ...fields });
+  const invalid = await send({ password: 'short', plan: 'annual' });
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.text, /name="plan" value="annual" checked/);
+  assert.match(invalid.text, /USD\s+48\.00 \/ year/);
+  assert.match(invalid.text, /name="starter" value="notebook" checked/);
+  assert.match(invalid.text, /name="agree" value="1" checked/);
+  const messages = mail.length;
+  const unavailable = await send({ password: 'longpassword1', plan: 'unavailable' });
+  assert.equal(unavailable.status, 400);
+  assert.match(unavailable.text, /That Supporter plan is unavailable/);
+  assert.match(unavailable.text, /name="plan" value="free" checked/);
+  assert.equal(mail.length, messages);
+
+  assert.equal((await send({ password: 'longpassword1', plan: 'free' })).status, 200);
+  const confirmed = await req('get', `/verify?token=${lastLink('verify')}&plan=annual`);
+  assert.equal(confirmed.headers.location, '/dashboard');
+});
+
+test('a failed Stripe price lookup leaves Free signup usable and shows the other price', async () => {
+  app.setStripe(fakeStripe({ prices: { price_test_year: fixedPrice(4800, 'year') } }));
+  try {
+    const form = await req('get', '/signup');
+    assert.equal(form.status, 200);
+    assert.match(form.text, /name="plan" value="free" checked/);
+    assert.match(form.text, /Price temporarily unavailable/);
+    assert.match(form.text, /USD\s+48\.00 \/ year/);
+    assert.equal((await signup('no-monthly-price', 'no-monthly-price@example.com')).status, 200);
+    const confirmed = await req('get', `/verify?token=${lastLink('verify')}`);
+    assert.equal(confirmed.headers.location, '/dashboard');
+  } finally {
+    app.setStripe(stripe);
+  }
+});
+
+test('a resent confirmation carries the signup plan into a new browser without opening checkout', async () => {
+  const username = 'resend-support';
+  const password = 'longpassword1';
+  const details = { username, password, email: `${username}@example.com`, agree: '1', plan: 'monthly' };
+  assert.equal((await req('post', '/signup').type('form').send(details)).status, 200);
+  const old = lastLink('verify');
+  assert.equal((await req('post', '/login').type('form').send({ username, password })).status, 200);
+  const fresh = lastLink('verify');
+  assert.notEqual(old, fresh);
+  assert.equal((await req('get', `/verify?token=${old}`)).status, 400);
+
+  const calls = stripeCalls.length;
+  const confirmed = await req('get', `/verify?token=${fresh}&plan=annual`);
+  assert.equal(confirmed.headers.location, '/dashboard/support');
+  const cookie = confirmed.headers['set-cookie'][0].split(';')[0];
+  const repeat = await req('get', `/verify?token=${fresh}`);
+  assert.equal(repeat.status, 400);
+  assert.equal(repeat.headers['set-cookie'], undefined);
+  const page = await req('get', confirmed.headers.location).set('Cookie', cookie);
+  assert.match(page.text, /You chose monthly support at signup/);
+  assert.match(page.text, /USD\s+5\.00 \/ month/);
+  assert.match(page.text, /name="plan" value="monthly"><button>Continue to Stripe/);
+  assert.match(page.text, /href="\/dashboard">Go to my pad/);
+  assert.doesNotMatch(page.text, /You are a supporter until|Manage billing/);
+  assert.equal((await req('get', '/', `${username}.pad.test`)).status, 200);
+  assert.equal(stripeCalls.length, calls);
+
+  const csrf = page.text.match(/name="_csrf" value="([^"]+)"/)[1];
+  const submit = (plan, token = csrf) => req('post', '/dashboard/support').set('Cookie', cookie).type('form').send({ plan, _csrf: token });
+  assert.equal((await submit('monthly', '')).status, 403);
+  assert.equal((await submit('unavailable')).status, 400);
+  assert.equal(stripeCalls.length, calls);
+  fake.fail = true;
+  try {
+    const failed = await submit('monthly');
+    assert.equal(failed.status, 502);
+    assert.match(failed.text, /You chose monthly support at signup/);
+  } finally {
+    fake.fail = false;
+  }
+  assert.equal((await submit('monthly')).status, 303);
+  const checkout = stripeCalls.at(-1);
+  assert.deepEqual(checkout.line_items, [{ price: 'price_test', quantity: 1 }]);
+  const canceled = await req('get', new URL(checkout.cancel_url).pathname).set('Cookie', cookie);
+  assert.match(canceled.text, /You chose monthly support at signup/);
+  assert.doesNotMatch(canceled.text, /You are a supporter until/);
+  assert.equal((await req('get', '/dashboard').set('Cookie', cookie)).status, 200);
 });
 
 test('starter previews render with stand-ins for the counter and guestbook', async () => {
@@ -2682,6 +2806,14 @@ test('supporters get bigger limits and any file type; when support lapses nothin
   assert.ok(!fs.existsSync(path.join(process.env.DATA_DIR, 'sites', 'bigdog', 'tool.exe')));
 });
 
+test('multipart requests still need CSRF protection for checkout and the billing portal', async () => {
+  const m = await member('billing-csrf');
+  for (const url of ['/dashboard/support', '/dashboard/support/portal']) {
+    const res = await req('post', url).set('Cookie', m.cookie).field('plan', 'monthly');
+    assert.equal(res.status, 403, url);
+  }
+});
+
 test('supporting through Stripe: checkout, webhook, flair, billing portal and lapse', async () => {
   const m = await member('goodboy');
   const signer = new Stripe('sk_test_fake').webhooks;
@@ -2808,10 +2940,17 @@ test('supporter checkout searches all pages before reusing or expiring open sess
 });
 
 test('supporter checkout offers the monthly and the yearly price', async () => {
-  const m = await member('choosey');
-  const page = await req('get', '/dashboard/support').set('Cookie', m.cookie);
+  const signup = await req('post', '/signup').type('form').send({
+    username: 'choosey', email: 'choosey@example.com', password: 'longpassword1', agree: '1', plan: 'annual',
+  });
+  assert.equal(signup.status, 200);
+  const verified = await req('get', `/verify?token=${lastLink('verify')}`);
+  assert.equal(verified.headers.location, '/dashboard/support');
+  const cookie = verified.headers['set-cookie'][0].split(';')[0];
+  const page = await req('get', '/dashboard/support').set('Cookie', cookie);
+  const m = { cookie, csrf: page.text.match(/name="_csrf" value="([^"]+)"/)[1] };
   assert.match(page.text, /Become a supporter — monthly/);
-  assert.match(page.text, /Become a supporter — yearly/);
+  assert.match(page.text, /name="plan" value="annual"><button>Continue to Stripe/);
   // the yearly button checks out at the yearly price
   const yr = await req('post', '/dashboard/support').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, plan: 'annual' });
   assert.equal(yr.status, 303);
@@ -2840,8 +2979,18 @@ test('supporter checkout offers the monthly and the yearly price', async () => {
   };
   const sub = { id: 'sub_year', customer: cus, status: 'active', metadata: {}, items: { data: [{ current_period_end: end }] } };
   fake.subs = fake.subs.filter((o) => o.id !== sub.id).concat(sub);
+  assert.equal((await hook('customer.subscription.created', sub, 'whsec_wrong')).status, 400);
+  assert.match((await req('get', '/dashboard/support').set('Cookie', cookie)).text, /You chose yearly support at signup/);
   assert.equal((await hook('customer.subscription.created', sub)).status, 200);
   assert.ok(db.prepare('SELECT supporter_until FROM users WHERE username = ?').get('choosey').supporter_until > end * 1000);
+  assert.match((await req('get', '/dashboard/support').set('Cookie', cookie)).text, /You are a supporter until/);
+  // A later lapse returns to the regular offers. The old signup choice has been fulfilled.
+  const ended = { ...sub, status: 'canceled' };
+  fake.subs = fake.subs.filter((o) => o.id !== sub.id).concat(ended);
+  assert.equal((await hook('customer.subscription.deleted', ended)).status, 200);
+  const lapsed = await req('get', '/dashboard/support').set('Cookie', cookie);
+  assert.match(lapsed.text, /Become a supporter — yearly/);
+  assert.doesNotMatch(lapsed.text, /You chose yearly support at signup/);
 });
 
 test('support checkout stops when the member is signed out while Stripe answers', async () => {
