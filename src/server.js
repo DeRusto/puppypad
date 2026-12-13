@@ -675,18 +675,18 @@ main.post('/signup', async (req, res) => {
   const password = String(req.body.password || '');
   const starter = starters.valid(req.body.starter) ? req.body.starter : starters.DEFAULT;
   const plan = supportPlan(req.body.plan)?.key || '';
-  const fail = (err, code = 400) => signupPage(req, res, { err }, { username, email, starter, plan, agree: !!req.body.agree }, code);
+  const fail = (err, { field, status = 400 } = {}) => signupPage(req, res, { err, field }, { username, email, starter, plan, agree: !!req.body.agree }, status);
   if (req.body.website) return res.send(V.notices.signupBot(req.ctx)); // bot
-  if (!U.limit(`signup:${req.ip}`, 5, 3600000)) return fail('Too many signups from your connection. Try again in an hour.', 429);
+  if (!U.limit(`signup:${req.ip}`, 5, 3600000)) return fail('Too many signups from your connection. Try again in an hour.', { status: 429 });
   if (cfg.SUPPORT_ON && req.body.plan !== undefined && req.body.plan !== 'free' && !plan) {
     return fail('That Supporter plan is unavailable. Choose an available plan or sign up for Free.');
   }
-  if (!U.validUsername(username)) return fail('That site name is not available. Use 3-30 lowercase letters, numbers or hyphens.');
-  if (!validEmail(email)) return fail('That email address does not look right.');
-  if (password.length < 10 || password.length > 200) return fail('Use a password with at least 10 characters.');
-  if (!req.body.agree) return fail('You need to be 13 or older and accept the rules.');
-  if (names.taken(username)) return fail('That site name is taken.');
-  if (q.userByEmail.get(email)) return fail('That email already has a site. Log in or reset your password.');
+  if (!U.validUsername(username)) return fail('That site name is not available. Use 3-30 lowercase letters, numbers or hyphens.', { field: 'username' });
+  if (!validEmail(email)) return fail('That email address does not look right.', { field: 'email' });
+  if (password.length < 10 || password.length > 200) return fail('Use a password with at least 10 characters.', { field: 'password' });
+  if (!req.body.agree) return fail('You need to be 13 or older and accept the rules.', { field: 'agree' });
+  if (names.taken(username)) return fail('That site name is taken.', { field: 'username' });
+  if (q.userByEmail.get(email)) return fail('That email already has a site. Log in or reset your password.', { field: 'email' });
   if (!(await humanCheck(req))) return fail('The "are you human" check did not pass. Try again.');
   const pwHash = await U.hashPw(password);
   const t = now();
@@ -697,14 +697,15 @@ main.post('/signup', async (req, res) => {
   } catch (err) {
     // a twin signup for the same name or email landed while the human check ran, so the checks above are stale;
     // anything that is not a constraint violation (a locked or full db) is a server error, not a conflict
-    if (!String(err && err.code).includes('CONSTRAINT')) return fail('Something went wrong on our end. Try again.', 500);
-    return fail(q.userByName.get(username) ? 'That site name is taken.' : 'That email already has a site. Log in or reset your password.');
+    if (!String(err && err.code).includes('CONSTRAINT')) return fail('Something went wrong on our end. Try again.', { status: 500 });
+    if (q.userByName.get(username)) return fail('That site name is taken.', { field: 'username' });
+    return fail('That email already has a site. Log in or reset your password.', { field: 'email' });
   }
   try {
     await files.create(q.userById.get(id), starters.render(starter, username, cfg));
   } catch {
     try { logins.remove(q.userById.get(id), { hold: false }); } catch { /* roll the row back, but a folder that refuses to delete must not crash the signup too */ }
-    return fail('Something went wrong making your site. Try again.', 500);
+    return fail('Something went wrong making your site. Try again.', { status: 500 });
   }
   await sendMail(email, `Confirm your ${cfg.SITE_NAME} site`,
     `Welcome! Confirm your email to put ${username}.${cfg.BASE_HOST} online:\n\n${cfg.BASE_URL}/verify?token=${makeToken(id, 'verify', 2 * DAY)}\n\nIf you did not sign up, ignore this message.`);

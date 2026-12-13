@@ -214,7 +214,9 @@ test('signup captcha: Turnstile verdict decides, and an unreachable Cloudflare r
     const form = (username) => req('post', '/signup').type('form')
       .send({ username, email: `${username}@example.com`, password: 'longpassword1', agree: '1', 'cf-turnstile-response': 'tok123' });
     verdict(false);
-    assert.match((await form('robot')).text, /human/);
+    const rejected = await form('robot');
+    assert.match(rejected.text, /human/);
+    assert.doesNotMatch(rejected.text, /aria-invalid="true"/);
     verdict(true);
     assert.match((await form('human')).text, /Check your email/);
     assert.equal(sent[1][0], 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
@@ -343,6 +345,51 @@ test('the public Supporter offer is discoverable and signup only preselects a va
   assert.equal((await req('get', '/dashboard/support/portal')).status, 404);
 });
 
+function assertSignupField(res, field, hint = '') {
+  const invalid = res.text.match(/<input[^>]+aria-invalid="true"[^>]*>/g) || [];
+  assert.equal(invalid.length, 1);
+  assert.match(invalid[0], new RegExp(`name="${field}"`));
+  assert.ok(invalid[0].includes(`aria-describedby="${hint ? hint + ' ' : ''}signup-error"`));
+  assert.match(res.text, /<p class="err" role="alert" id="signup-error">/);
+  return invalid[0];
+}
+
+test('signup marks only the field that failed validation', async () => {
+  const details = { username: 'field-check', email: 'field-check@example.com', password: 'longpassword1', agree: '1' };
+  const send = (fields, address = ip()) => req('post', '/signup').set('X-Forwarded-For', address)
+    .type('form').send({ ...details, ...fields });
+
+  assert.equal((await send({})).status, 200);
+  for (const [fields, field, message] of [
+    [{ username: 'a!' }, 'username', /site name is not available/],
+    [{ username: 'field-check', email: 'different@example.com' }, 'username', /site name is taken/],
+    [{ username: 'new-field-check', email: 'bad-email' }, 'email', /email address does not look right/],
+    [{ username: 'new-field-check' }, 'email', /email already has a site/],
+    [{ password: 'tiny-pass' }, 'password', /Use a password/],
+    [{ agree: '' }, 'agree', /accept the rules/],
+  ]) {
+    const res = await send(fields);
+    assert.equal(res.status, 400);
+    assert.match(res.text, message);
+    const input = assertSignupField(res, field, field === 'agree' ? '' : `${field}-hint`);
+    if (field === 'password') {
+      assert.doesNotMatch(input, /\bvalue=/);
+      assert.ok(!res.text.includes(fields.password));
+    } else if (field === 'agree') {
+      assert.doesNotMatch(input, /\bchecked\b/);
+    } else {
+      assert.ok(input.includes(`value="${fields[field] ?? details[field]}"`));
+    }
+  }
+
+  const address = ip();
+  for (let i = 0; i < 5; i++) assert.equal((await send({ username: 'a!' }, address)).status, 400);
+  const limited = await send({ username: 'a!' }, address);
+  assert.equal(limited.status, 429);
+  assert.match(limited.text, /Too many signups/);
+  assert.doesNotMatch(limited.text, /aria-invalid="true"/);
+});
+
 test('a signup keeps its Supporter selection on validation errors and rejects unavailable choices', async () => {
   const details = { username: 'signup-options', email: 'signup-options@example.com', agree: '1', starter: 'notebook' };
   const send = (fields) => req('post', '/signup').type('form').send({ ...details, ...fields });
@@ -356,6 +403,7 @@ test('a signup keeps its Supporter selection on validation errors and rejects un
   const unavailable = await send({ password: 'longpassword1', plan: 'unavailable' });
   assert.equal(unavailable.status, 400);
   assert.match(unavailable.text, /That Supporter plan is unavailable/);
+  assert.doesNotMatch(unavailable.text, /aria-invalid="true"/);
   assert.match(unavailable.text, /name="plan" value="free" checked/);
   assert.equal(mail.length, messages);
 
@@ -981,7 +1029,9 @@ test('two signups racing for one name: one wins, the other is told it is taken, 
     const form = (email) => req('post', '/signup').type('form').send({ username: 'racer', email, password: 'longpassword1', agree: '1', 'cf-turnstile-response': 'tok' });
     const [a, b] = await Promise.all([form('racer-a@example.com'), form('racer-b@example.com')]);
     assert.equal([a.text, b.text].filter((t) => t.includes('Check your email')).length, 1);
-    assert.equal([a.text, b.text].filter((t) => t.includes('That site name is taken')).length, 1);
+    const conflict = [a, b].find(({ text }) => text.includes('That site name is taken'));
+    assert.equal(conflict?.status, 400);
+    assertSignupField(conflict, 'username', 'username-hint');
     assert.equal(db.prepare("SELECT COUNT(*) n FROM users WHERE username = 'racer'").get().n, 1);
   } finally {
     globalThis.fetch = realFetch;

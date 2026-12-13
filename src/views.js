@@ -43,7 +43,7 @@ ${body}
 </div></body></html>`;
 }
 
-const msg = (m) => (m && m.err ? `<p class="err" role="alert">${esc(m.err)}</p>` : '') + (m && m.ok ? `<p class="ok" role="status">${esc(m.ok)}</p>` : '');
+const msg = (m, errorId) => (m && m.err ? `<p class="err" role="alert"${errorId ? ` id="${esc(errorId)}"` : ''}>${esc(m.err)}</p>` : '') + (m && m.ok ? `<p class="ok" role="status">${esc(m.ok)}</p>` : '');
 const csrfField = (ctx) => `<input type="hidden" name="_csrf" value="${esc(ctx.csrf || '')}">`;
 const ago = (t) => {
   const s = Math.max(1, Math.floor((Date.now() - t) / 1000));
@@ -231,11 +231,17 @@ const planPrice = ({ amount, interval }) => amount ? `${esc(amount)} / ${interva
 
 const signup = (ctx, m, v = {}) => {
   const c = ctx.cfg;
+  const errorId = 'signup-error';
+  const fieldAttrs = (field, hint) => {
+    const invalid = m?.field === field;
+    const describedBy = [hint, invalid ? errorId : null].filter(Boolean).join(' ');
+    return `${invalid ? ' aria-invalid="true"' : ''}${describedBy ? ` aria-describedby="${describedBy}"` : ''}`;
+  };
   const radio = (key, label = '') => `<input type="radio" name="plan" value="${key}"${(v.plan || 'free') === key ? ' checked' : ''}${label ? ` aria-label="Supporter ${label.toLowerCase()}" aria-describedby="signup-price-${key}"` : ''}>`;
   return layout(ctx, 'Sign up', `<form class="signup-form" method="post" action="/signup">${csrfField(ctx)}
 <section class="box offer-box">
 ${offerIntro(`Create your ${esc(c.SITE_NAME)}`, `<p>Make a little corner of the web your own.</p><p class="note">Already have a pad? <a href="/login">Log in</a>.</p>`)}
-${msg(m)}
+${msg(m, errorId)}
 ${c.SUPPORT_ON ? `<fieldset class="signup-plans"><legend>Choose your plan</legend>
 <div class="signup-plan">
 <label class="plan-choice">${radio('free')} <b>Free</b></label>
@@ -254,13 +260,13 @@ ${perks(c, true)}
 <section class="box signup-fields" aria-labelledby="signup-details-title">
 <h2 id="signup-details-title">Your site and login</h2>
 <label for="username">Site name</label>
-<input type="text" id="username" name="username" value="${esc(v.username)}" maxlength="30" required autocapitalize="none" autocomplete="username" aria-describedby="username-hint">
+<input type="text" id="username" name="username" value="${esc(v.username)}" maxlength="30" required autocapitalize="none" autocomplete="username"${fieldAttrs('username', 'username-hint')}>
 <p class="note" id="username-hint">3-30 lowercase letters, numbers or hyphens. Your address will be <code>name.${esc(c.BASE_HOST)}</code>.</p>
 <label for="email">Email</label>
-<input type="email" id="email" name="email" value="${esc(v.email)}" required autocomplete="email" aria-describedby="email-hint">
+<input type="email" id="email" name="email" value="${esc(v.email)}" required autocomplete="email"${fieldAttrs('email', 'email-hint')}>
 <p class="note" id="email-hint">We send one confirmation link, nothing else.</p>
 <label for="password">Password</label>
-<input type="password" id="password" name="password" minlength="10" maxlength="200" required autocomplete="new-password" aria-describedby="password-hint">
+<input type="password" id="password" name="password" minlength="10" maxlength="200" required autocomplete="new-password"${fieldAttrs('password', 'password-hint')}>
 <p class="note" id="password-hint">10 characters or more.</p>
 </section>
 <section class="box signup-fields" aria-labelledby="signup-starters-title">
@@ -273,7 +279,7 @@ ${starters.LIST.map((s) => `<label><input type="radio" name="starter" value="${s
 </div>
 <section class="box signup-fields">
 <div class="hp" aria-hidden="true"><label for="website">Leave this empty</label><input type="text" id="website" name="website" tabindex="-1" autocomplete="off"></div>
-<label class="check"><input type="checkbox" name="agree" value="1"${v.agree ? ' checked' : ''} required> I am 13 or older and have read the <a href="/rules" target="_blank">rules</a> and <a href="/privacy" target="_blank">privacy notice</a></label>
+<label class="check"><input type="checkbox" name="agree" value="1"${v.agree ? ' checked' : ''} required${fieldAttrs('agree')}> I am 13 or older and have read the <a href="/rules" target="_blank">rules</a> and <a href="/privacy" target="_blank">privacy notice</a></label>
 ${c.TURNSTILE_SITE_KEY ? `<div class="cf-turnstile" data-sitekey="${esc(c.TURNSTILE_SITE_KEY)}"></div>` : ''}
 <button class="big">Roll out my pad</button></section>
 </form>`, { noindex: true, description: `Claim a free ${c.SITE_NAME} homepage: your own subdomain, ${c.QUOTA_MB} MB, a code editor with live preview, a guestbook and a hit counter.`, path: '/signup', ...(c.TURNSTILE_SITE_KEY ? { head: '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' } : {}) });
