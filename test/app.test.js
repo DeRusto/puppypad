@@ -1525,7 +1525,8 @@ test('bandwidth guard: daily cap per site, hotlinked media throttled, usage on d
   assert.match((await req('get', '/dashboard').set('Cookie', m.cookie)).text, /Bandwidth today<\/div><div class="v">9 B <small>of 1024 MB/);
   const login = await req('post', '/login').type('form').send({ username: 'boss@example.com', password: 'longpassword1' });
   const admin = (await req('get', '/admin?q=bigpad').set('Cookie', login.headers['set-cookie'][0].split(';')[0])).text;
-  assert.match(admin, /<td class="num">9 B<\/td><td><a href="\/admin\?site=bigpad&amp;q=bigpad#act">act<\/a><\/td><\/tr>/);
+  assert.match(admin, /bigpad<\/a> <small><a href="\/admin\?site=bigpad&amp;q=bigpad#act">act<\/a><\/small><br>/);
+  assert.match(admin, /<br><small>9 B<\/small><\/td><\/tr>/);
 
   // over the cap: files rest until midnight UTC; yesterday's bytes do not count
   db.prepare("UPDATE users SET bw_bytes = ? WHERE username = 'bigpad'").run(1024 * 1048576);
