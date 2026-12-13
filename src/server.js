@@ -203,7 +203,7 @@ const site = express.Router();
 
 // Express routing ignores letter case, Caddy's /internal/* block used to be exact: refuse /Internal/... and the like here,
 // so the internal routes answer only to the exact lowercase prefix, with or without Caddy in front.
-app.use((req, res, next) => (/^\/internal(\/|$)/i.test(req.path) && !req.path.startsWith('/internal/') ? res.sendStatus(404) : next()));
+app.use((req, res, next) => (/^\/internal\//i.test(req.path) && !/^\/internal\//.test(req.path) ? res.sendStatus(404) : next()));
 
 app.use((req, res, next) => {
   const host = (req.hostname || '').toLowerCase();
