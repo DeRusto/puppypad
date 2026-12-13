@@ -66,6 +66,28 @@ function writeAtomic(full, data) {
     throw e;
   }
 }
+// Move an upload's temp file into the site at `full`, replacing any file there in one step. The temp folder and the
+// sites folder can be on different filesystems (a mounted sites volume), where rename fails with EXDEV: then copy to
+// a unique temp name beside the target and rename that into place. The source is only removed once it is in place;
+// on failure the caller still owns it.
+function moveIntoSite(src, full) {
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  try {
+    fs.renameSync(src, full);
+    return;
+  } catch (e) {
+    if (e.code !== 'EXDEV') throw e;
+  }
+  const tmp = `${full}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.copyFileSync(src, tmp);
+    fs.renameSync(tmp, full);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+  fs.rmSync(src, { force: true });
+}
 const isFileAt = (full) => fs.existsSync(full) && fs.statSync(full).isFile();
 const isDirAt = (full) => !!full && fs.existsSync(full) && fs.statSync(full).isDirectory();
 const depthBelow = (full) => Math.max(0, ...fs.readdirSync(full, { withFileTypes: true }).map((e) => (e.isDirectory() ? 1 + depthBelow(path.join(full, e.name)) : 1)));
@@ -184,7 +206,7 @@ function createSiteFiles({ cfg, limitsFor, sendMail }) {
       if (used - old + bytes > lim.quotaMB * 1048576) { skipped.push(`${f.name} (over your ${lim.quotaMB} MB limit)`); continue; }
       try {
         if (f.data) writeAtomic(full, f.data);
-        else { fs.mkdirSync(path.dirname(full), { recursive: true }); fs.renameSync(f.path, full); } // a rename replaces the old file in one step
+        else moveIntoSite(f.path, full);
       } catch {
         skipped.push(`${f.name} (a file or folder with that name is in the way)`);
         continue;

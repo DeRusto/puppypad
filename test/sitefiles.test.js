@@ -103,6 +103,59 @@ test('feed: false records history and a fresh screenshot without a feed event', 
   assert.equal((await H.versions(site.id, siteDir(site.username), 'index.html')).length, 2);
 });
 
+// the site folder on another filesystem: renaming the upload's temp file into it fails with EXDEV
+function crossDevice(fn) {
+  const real = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (String(from).startsWith(process.env.DATA_DIR) && String(from).includes('up-')) throw Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' });
+    return real(from, to);
+  };
+  try { return fn(); } finally { fs.renameSync = real; }
+}
+const strays = (site, dir) => fs.readdirSync(path.join(siteDir(site.username), dir)).filter((n) => n.endsWith('.tmp'));
+
+test('writeMany copies across filesystems on EXDEV, replacing a file in one step and leaving no temp file', async () => {
+  const site = await newSite();
+  files.write(site, 'xd/old.txt', 'old');
+  const tmp = path.join(process.env.DATA_DIR, 'up-xd');
+  const tmp2 = path.join(process.env.DATA_DIR, 'up-xd2');
+  fs.writeFileSync(tmp, 'new content');
+  fs.writeFileSync(tmp2, 'new content');
+  const r = crossDevice(() => files.writeMany(site, 'xd', [{ name: 'old.txt', path: tmp, size: 11 }, { name: 'fresh.txt', path: tmp2, size: 11 }]));
+  assert.equal(fs.existsSync(tmp) || fs.existsSync(tmp2), false, 'the upload temp files are gone once copied in');
+  assert.deepEqual(r.saved, ['xd/old.txt', 'xd/fresh.txt']);
+  assert.equal(read(site, 'xd/old.txt'), 'new content');
+  assert.equal(read(site, 'xd/fresh.txt'), 'new content');
+  assert.deepEqual(strays(site, 'xd'), []);
+});
+
+test('writeMany on EXDEV cleans its temp file when the copy fails, and keeps the old file', async () => {
+  const site = await newSite();
+  files.write(site, 'xe/a.txt', 'keep');
+  const realCopy = fs.copyFileSync;
+  fs.copyFileSync = (from, to) => { realCopy(from, to); throw new Error('ENOSPC'); };
+  const tmp = path.join(process.env.DATA_DIR, 'up-xe');
+  fs.writeFileSync(tmp, 'new');
+  try {
+    const r = crossDevice(() => files.writeMany(site, 'xe', [{ name: 'a.txt', path: tmp, size: 3 }]));
+    assert.deepEqual(r.saved, []);
+    assert.equal(r.skipped.length, 1);
+  } finally { fs.copyFileSync = realCopy; }
+  assert.equal(read(site, 'xe/a.txt'), 'keep');
+  assert.deepEqual(strays(site, 'xe'), []);
+  assert.equal(fs.existsSync(tmp), true, 'the caller still owns the upload temp file');
+});
+
+test('writeMany on EXDEV still reports a folder in the way', async () => {
+  const site = await newSite();
+  files.write(site, 'xf/a.txt/inner.txt', 'x'); // a.txt is a folder
+  const tmp = path.join(process.env.DATA_DIR, 'up-xf');
+  fs.writeFileSync(tmp, 'new');
+  const r = crossDevice(() => files.writeMany(site, 'xf', [{ name: 'a.txt', path: tmp, size: 3 }]));
+  assert.deepEqual(r.skipped, ['a.txt (a file or folder with that name is in the way)']);
+  assert.deepEqual(strays(site, 'xf'), []);
+});
+
 test('writeMany saves what fits and says why the rest was skipped', async () => {
   const site = await newSite();
   const tmp = path.join(process.env.DATA_DIR, 'up-1');

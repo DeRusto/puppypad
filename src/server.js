@@ -378,12 +378,12 @@ main.get('/shots/:name.jpg', (req, res) => {
 // Caddy's on-demand TLS asks here before it gets a certificate for a host it has none for: one indexed lookup, no DNS
 main.get('/internal/tls-check', (req, res) => res.sendStatus(domains.ask(req.query.domain) ? 200 : 404));
 
-// uptime monitor: 200 when the database answers and the disk has room, 503 otherwise
+// uptime monitor: 200 when the database answers and the disk has room (DATA_DIR's: sites may be a separate mount), 503 otherwise
 main.get('/healthz', (req, res) => {
   let dbOk = false;
   let diskOk = false;
   try { dbOk = db.prepare('SELECT 1 AS one').get().one === 1; } catch { /* reported below */ }
-  try { const s = fs.statfsSync(SITES_DIR); diskOk = s.bavail / s.blocks >= HEALTH_MIN_FREE; } catch { /* reported below */ }
+  try { const s = fs.statfsSync(DATA_DIR); diskOk = s.bavail / s.blocks >= HEALTH_MIN_FREE; } catch { /* reported below */ }
   res.set('Cache-Control', 'no-store').status(dbOk && diskOk ? 200 : 503).json({ ok: dbOk && diskOk, db: dbOk, disk: diskOk });
 });
 
