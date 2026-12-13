@@ -53,7 +53,27 @@ async function listFiles(dir) {
   if (fs.existsSync(dir)) await walk(dir, '');
   return out;
 }
-const LINK_ATTR = /(?<![\w-])(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/gi;
+// What a browser reads as markup, in one pass over a page: comments and the contents of raw-text and inert elements are
+// skipped, and each real start tag is returned with its attributes. Names are lower-cased, a repeated attribute keeps
+// its first value (as the browser does). Nothing is fetched or run.
+const HTML_TOKEN = /<!--[\s\S]*?(?:-->|$)|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
+const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
+function* htmlTags(html) {
+  HTML_TOKEN.lastIndex = 0;
+  for (let m; (m = HTML_TOKEN.exec(html));) {
+    if (!m[1]) continue; // a comment
+    const tag = m[1].toLowerCase();
+    const attrs = {};
+    for (const a of m[2].matchAll(HTML_ATTR)) attrs[a[1].toLowerCase()] ??= (a[2] ?? a[3] ?? a[4] ?? '');
+    yield { tag, attrs };
+    if (INERT_ELEMENTS.has(tag)) { // its contents are text up to the closing tag, or the end of the page
+      const close = new RegExp(`</${tag}[\\s/>]`, 'ig');
+      close.lastIndex = HTML_TOKEN.lastIndex;
+      HTML_TOKEN.lastIndex = close.exec(html)?.index ?? html.length;
+    }
+  }
+}
 // write beside the target and rename over it, so a failed write never leaves a replaced file half-written
 function writeAtomic(full, data) {
   const tmp = `${full}.${crypto.randomBytes(6).toString('hex')}.tmp`;
@@ -302,14 +322,14 @@ function createSiteFiles({ cfg, limitsFor, sendMail }) {
     const served = async (url) => { const r = await resolve(root, url); return !!r && (!!r.file || !!(await resolve(root, r.redirect))); };
     const broken = [];
     for (const file of (await list(site)).filter((f) => /\.html?$/i.test(f))) {
-      let html = await fs.promises.readFile(path.join(root, file), 'utf8');
+      const tags = [...htmlTags(await fs.promises.readFile(path.join(root, file), 'utf8'))];
       // a <base href> moves where the page's relative links point, as in the browser; it is no link itself
-      const baseTag = html.match(/<base\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>"']+))/i);
+      const baseHref = tags.find((t) => t.tag === 'base' && t.attrs.href !== undefined)?.attrs.href;
       let base = new URL(`http://x/${file}`);
-      try { if (baseTag) base = new URL((baseTag[1] ?? baseTag[2] ?? baseTag[3]).trim(), base); } catch { /* invalid: the browser ignores it too */ }
-      html = html.replace(/<base\b[^>]*>/gi, '');
-      for (const m of html.matchAll(LINK_ATTR)) {
-        const link = (m[1] ?? m[2] ?? m[3]).trim();
+      try { if (baseHref !== undefined) base = new URL(baseHref.trim(), base); } catch { /* invalid: the browser ignores it too */ }
+      const links = tags.filter((t) => t.tag !== 'base').flatMap((t) => Object.entries(t.attrs).filter(([name]) => name === 'href' || name === 'src').map(([, value]) => value));
+      for (const value of links) {
+        const link = value.trim();
         // other sites, mail and script links, in-page anchors and the /_hw/ widgets are not files to check
         if (!link || link.startsWith('#') || link.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(link) || link.includes('{')) continue;
         let p = null;
