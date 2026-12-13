@@ -46,7 +46,7 @@ test('no admin table scrolls sideways and every report row keeps its actions bes
       await page.goto(`${base}/admin`);
       const info = await page.evaluate(() => ({
         pageScrolls: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        tables: [...document.querySelectorAll('main table, table')].map((tb) => ({
+        tables: [...document.querySelectorAll('table')].map((tb) => ({
           overflows: tb.getBoundingClientRect().right > tb.parentElement.getBoundingClientRect().right + 1 || tb.scrollWidth > tb.clientWidth + 1,
         })),
         scrollBoxes: [...document.querySelectorAll('.scroll')].map((el) => ({

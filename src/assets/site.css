@@ -82,7 +82,7 @@ tr:hover td{background:#fff}
 td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 th.num{text-align:right}
 /* .fit: a table that wraps to its box instead of scrolling; long names, emails and IPs break anywhere */
-.fit td:first-child,.fit small{overflow-wrap:anywhere}
+.fit td,.fit small{overflow-wrap:anywhere}
 .fit .acts{display:inline-flex;font-size:13px}
 /* on the narrowest screens the site cell gets its own full-width line, the other cells share the next one */
 @media (max-width:640px){.fit tbody{display:grid;grid-template-columns:repeat(3,auto)}.fit tr{display:contents}.fit th:first-child,.fit td:first-child{grid-column:1/-1;border-bottom:0;padding-bottom:0}.fit td.num{white-space:normal}}
