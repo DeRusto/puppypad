@@ -130,6 +130,19 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     return (await stripe.billingPortal.sessions.create({ customer: login.stripe_customer_id, return_url: `${cfg.BASE_URL}/dashboard/support` })).url;
   }
 
+  // users.id is reused after a deletion and Stripe retries events for days, so a session binds its customer only when it was
+  // made after this login signed up and the login has no customer yet; a mismatch is logged and ignored (Stripe still gets a 2xx)
+  function bindCustomer(session) {
+    const id = Number(session.client_reference_id) || 0;
+    const login = db.prepare('SELECT created_at FROM users WHERE id = ? AND login_id IS NULL').get(id);
+    if (!login) return;
+    if (!(Number(session.created) >= Math.floor(login.created_at / 1000))) {
+      console.error(`stripe checkout ${session.id || ''} for login ${id} predates this login; customer not bound`);
+      return;
+    }
+    db.prepare("UPDATE users SET stripe_customer_id = ? WHERE id = ? AND login_id IS NULL AND stripe_customer_id = ''").run(String(session.customer), id);
+  }
+
   // A webhook call: throws BadSignature unless Stripe signed this raw body; any other throw means Stripe should retry.
   // Events arrive in two shapes: a classic endpoint embeds the object in the event, while an event destination sends
   // a thin event — no object inside, just its type (prefixed v1.) and a pointer at the object — which constructEvent
@@ -144,9 +157,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     }
     if (event.type === 'checkout.session.completed') {
       const o = event.thin ? (event.id ? await stripe.checkout.sessions.retrieve(event.id) : null) : event.data.object;
-      if (o?.customer) {
-        db.prepare('UPDATE users SET stripe_customer_id = ? WHERE id = ? AND login_id IS NULL').run(String(o.customer), Number(o.client_reference_id) || 0);
-      }
+      if (o?.customer) bindCustomer(o);
     } else if (event.type.startsWith('customer.subscription.')) {
       const id = event.thin ? event.id : event.data.object.id;
       // the payload may be stale (Stripe can deliver or retry events out of order), so apply the subscription as it is now
