@@ -81,6 +81,17 @@ test('tls-check answers 200 for a live claim and 404 for anything else', async (
   }
 });
 
+test('/internal/ in any other letter case is a 404 on every host, so the app is safe without Caddy', async () => {
+  await liveAt('casedog', 'case.example');
+  for (const host of ['pad.test', 'app', 'case.example']) {
+    for (const p of ['/Internal/tls-check', '/INTERNAL/tls-check', '/iNtErNaL/shots/next']) {
+      const res = await req('get', `${p}?domain=case.example`, host).set('x-shot-token', 'test-shot-token');
+      assert.equal(res.status, 404, `${host} ${p}`);
+    }
+  }
+  assert.equal((await req('get', '/internal/tls-check?domain=case.example', 'app')).status, 200);
+});
+
 test('the custom host serves its Site, and the subdomain 301s GET and HEAD there', async () => {
   await liveAt('rexden', 'www.rexden.example');
   const page = await req('get', '/', 'www.rexden.example');
