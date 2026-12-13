@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { db, SITES_DIR, SHOTS_DIR } = require('./db');
 const U = require('./util');
 const H = require('./history');
+const { createReports } = require('./reports');
 
 const { DAY, lines } = U;
 const MAX_FILES = 2000; // the byte quota alone lets a member mint unlimited empty files; this is far above any real site
@@ -117,8 +118,9 @@ const tidyUp = (site, from) => {
   for (let d = path.dirname(from); d !== root && fs.readdirSync(d).length === 0; d = path.dirname(d)) fs.rmdirSync(d);
 };
 
-// limitsFor(site) gives { quotaMB, fileMB, anyType, historyDays }, which depend on the site's login; sendMail sends the auto-flag alert
-function createSiteFiles({ cfg, limitsFor, sendMail }) {
+// limitsFor(site) gives { quotaMB, fileMB, anyType, historyDays }, which depend on the site's login;
+// flag(site, details) queues a suspect page for review (src/reports.js), by default through a reports module mailing with sendMail
+function createSiteFiles({ cfg, limitsFor, sendMail, flag = createReports({ cfg, sendMail }).autoFlag }) {
   // A site's bytes and file count, kept rather than walked per request: walking a 500 MB folder stalls every other site.
   // The writes made here keep it current, and refreshUsage() rewalks every site in the background to catch changes made outside the app (a restore)
   const usageCache = new Map();
@@ -149,14 +151,11 @@ function createSiteFiles({ cfg, limitsFor, sendMail }) {
     }
   }
 
-  // queue a saved page or script for review if it looks like phishing or mining; one open flag per site at a time
+  // queue a saved page or script for review if it looks like phishing or mining (one open flag per site, src/reports.js)
   function autoFlag(site, rel, content) {
     if (!SCANNED.test(rel)) return;
     const signals = U.phishSignals(String(content));
-    if (!signals.length || db.prepare("SELECT 1 FROM reports WHERE site = ? AND reason = 'Auto-flag' AND status = 'open'").get(site.username)) return;
-    const details = `${rel}: ${signals.join(', ')}`;
-    db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES (?, 'Auto-flag', ?, ?)").run(site.username, details, Date.now());
-    sendMail(cfg.ABUSE_EMAIL, `[${cfg.SITE_NAME}] auto-flag: ${site.username}`, `${details}\n\nReview: ${cfg.BASE_URL}/admin`);
+    if (signals.length) flag(site, `${rel}: ${signals.join(', ')}`);
   }
 
   // after a change: record history, queue a fresh screenshot, and unless feed is off log at most one feed event per hour,

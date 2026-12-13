@@ -3,6 +3,7 @@
 // login's row only. Every function here takes any site row, a login's own or an extra one, and answers for its
 // login, so no caller has to remember which row a fact lives on.
 const { db } = require('./db');
+const { createReports } = require('./reports');
 
 // Taken down (users.banned): UP is not taken down, ALONE was taken down on its own, WITH_LOGIN only along with its login
 const UP = 0;
@@ -10,8 +11,9 @@ const ALONE = 1;
 const WITH_LOGIN = 2;
 
 // cfg for the admin list and limits; removeSite(site) deletes a site's folder, screenshot and history (Site files);
-// dropShot(site) deletes its screenshot; holdName(name) holds a deleted Site's name (src/names.js)
-function createLogins({ cfg, removeSite, dropShot, holdName }) {
+// dropShot(site) deletes its screenshot; holdName(name) holds a deleted Site's name (src/names.js);
+// closeReports(site) closes every report on a Site taken down (src/reports.js)
+function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = createReports().closeFor }) {
   const byId = db.prepare('SELECT * FROM users WHERE id = ?');
   const idOf = (site) => site.login_id || site.id;
   const loginOf = (site) => (site.login_id ? byId.get(site.login_id) : site);
@@ -60,7 +62,7 @@ function createLogins({ cfg, removeSite, dropShot, holdName }) {
     db.transaction(() => {
       for (const s of sites) {
         db.prepare('UPDATE users SET banned = ?, ban_reason = ? WHERE id = ?').run(s.id === site.id ? ALONE : WITH_LOGIN, reason, s.id);
-        db.prepare("UPDATE reports SET status = 'closed' WHERE site = ?").run(s.username);
+        closeReports(s);
       }
       if (inTransaction) inTransaction(sites);
     })();

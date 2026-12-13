@@ -2,11 +2,12 @@
 // unclaimable for NAME_HOLD so nobody can take over a known address; a rename's hold also redirects to the Site.
 const { db } = require('./db');
 const { ONLINE } = require('./listing');
+const { createReports } = require('./reports');
 
 const NAME_HOLD = 90 * 86400000;
 
-// files.rename(oldName, newName) moves a Site's folder (Site files)
-function createNames({ files }) {
+// files.rename(oldName, newName) moves a Site's folder (Site files); moveReports(oldName, newName) moves its reports (src/reports.js)
+function createNames({ files, moveReports = createReports().rename }) {
   const holdOf = (name) => db.prepare('SELECT user_id FROM released_names WHERE name = ? AND released_at > ?').get(String(name), Date.now() - NAME_HOLD);
   // a Site has it or it is held; `by` may take back a name it gave up itself
   const taken = (name, { by } = {}) => {
@@ -28,7 +29,7 @@ function createNames({ files }) {
         db.prepare('UPDATE users SET username = ?, renamed_at = ?, shot_dirty = 1 WHERE id = ?').run(name, Date.now(), site.id);
         db.prepare('DELETE FROM released_names WHERE name = ?').run(name);
         hold(site.username, { site });
-        db.prepare('UPDATE reports SET site = ? WHERE site = ?').run(name, site.username);
+        moveReports(site.username, name);
         files.rename(site.username, name);
         moved = true;
       })();

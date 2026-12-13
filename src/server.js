@@ -23,6 +23,7 @@ const { createLogins } = require('./logins');
 const { createSessions } = require('./sessions');
 const { createListing } = require('./listing');
 const { createNames } = require('./names');
+const { createReports } = require('./reports');
 const { createSocial, WITH_FOLLOWERS, NOTE_KINDS } = require('./social');
 const { createGuestbook } = require('./guestbook');
 const { createBilling, BadSignature } = require('./billing');
@@ -74,7 +75,6 @@ cfg.siteUrl = cfg.subdomainUrl;
 const COOKIE = cfg.SECURE ? '__Host-sid' : 'sid'; // __Host- stops member subdomains from overwriting it
 const { DAY, lines, PER_PAGE } = U;
 const HEALTH_MIN_FREE = 0.05; // /healthz fails once less than 5% of the disk is free
-const IP_KEEP = 90 * DAY; // report IPs are erased after this (src/guestbook.js keeps its own); the privacy page promises it
 const now = () => Date.now();
 const today = () => new Date().toISOString().slice(0, 10); // UTC
 const bwToday = (u) => (u.bw_day === today() ? u.bw_bytes : 0);
@@ -150,8 +150,10 @@ db.prepare('UPDATE users SET quota_mb = ? WHERE quota_mb < ?').run(cfg.QUOTA_MB,
 
 const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && e.length <= 200;
 const MAX_SITES = 5;
+// the moderation queue: visitors' reports, Auto-flags, closing and the IP sweep (src/reports.js)
+const reports = createReports({ cfg, sendMail });
 // what belongs to a site's login, from any of its sites (src/logins.js)
-const logins = createLogins({ cfg, removeSite: (site) => files.removeSite(site), dropShot: (site) => fs.rmSync(shotPath(site.username), { force: true }), holdName: (name) => names.hold(name) });
+const logins = createLogins({ cfg, removeSite: (site) => files.removeSite(site), dropShot: (site) => fs.rmSync(shotPath(site.username), { force: true }), holdName: (name) => names.hold(name), closeReports: reports.closeFor });
 const { loginOf, isLogin, sitesOf, isAdmin, supporterUntil, supporterUntilSql, isSupporter, limitsFor } = logins;
 // signed-in visits, tokens and two-factor codes, and whether a Session is still good (src/sessions.js)
 const sessions = createSessions({ logins });
@@ -165,9 +167,9 @@ const makeBilling = (stripe) => createBilling({ cfg, logins, stripe, webhookSecr
 let billing = cfg.SUPPORT_ON ? makeBilling(new Stripe(env.STRIPE_SECRET_KEY)) : null;
 const supportOffers = () => cfg.SUPPORT_ON ? billing.offers() : [];
 // every change to a site's folder goes through here (src/sitefiles.js)
-const files = createSiteFiles({ cfg, limitsFor, sendMail });
+const files = createSiteFiles({ cfg, limitsFor, sendMail, flag: reports.autoFlag });
 // which names are taken, Held names and renames (src/names.js)
-const names = createNames({ files });
+const names = createNames({ files, moveReports: reports.rename });
 // follows, comments, likes, Blocks, notifications and the follow feed (src/social.js)
 const social = createSocial({ cfg, logins, listing, sendMail });
 // supporters' own domains (src/domains.js). DNS answers come from the system resolver; the HTTPS request goes straight
@@ -1471,11 +1473,10 @@ main.post('/report', async (req, res) => {
   const details = claim && text ? `via ${claim.host}: ${text}`.slice(0, 2000) : text;
   if (req.body.website) return res.send(V.notices.reportSent(req.ctx));
   if (!U.limit(`report:${req.ip}`, 5, 3600000)) return res.status(429).send(V.report(req.ctx, { err: 'Too many reports from your connection. Try again in an hour.' }, { site: siteName }));
-  if (!q.userByName.get(siteName)) return res.status(400).send(V.report(req.ctx, { err: 'There is no site with that name.' }, { site: siteName }));
+  const site = q.userByName.get(siteName);
+  if (!site) return res.status(400).send(V.report(req.ctx, { err: 'There is no site with that name.' }, { site: siteName }));
   if (!details) return res.status(400).send(V.report(req.ctx, { err: 'Tell us what is wrong.' }, { site: siteName }));
-  db.prepare('INSERT INTO reports (site, reason, details, reporter_email, ip, created_at) VALUES (?,?,?,?,?,?)')
-    .run(siteName, String(req.body.reason || 'Other').slice(0, 60), details, String(req.body.email || '').trim().slice(0, 200), req.ip, now());
-  await sendMail(cfg.ABUSE_EMAIL, `[${cfg.SITE_NAME}] report: ${siteName}`, `${req.body.reason}\n\n${details}\n\nReview: ${cfg.BASE_URL}/admin`);
+  await reports.file(site, { reason: req.body.reason, details, email: req.body.email, ip: req.ip });
   res.send(V.notices.reportSent(req.ctx));
 });
 
@@ -1488,12 +1489,11 @@ const showAdmin = (req, res, m) => {
   const banned = req.query.banned === '1';
   const users = db.prepare(`SELECT * FROM users WHERE (@q = '' OR instr(lower(username), lower(@q)) OR instr(lower(email), lower(@q)) OR signup_ip = @q
     ${cfg.CUSTOM_DOMAINS ? "OR id IN (SELECT site_id FROM custom_domains WHERE state != 'ended' AND instr(host, lower(@q)))" : ''}) AND (@banned = 0 OR banned > 0) ORDER BY id DESC LIMIT 50`).all({ q, banned: banned ? 1 : 0 });
-  const open = db.prepare("SELECT COUNT(*) n FROM reports WHERE status = 'open'").get().n;
-  const { page, pages } = pageOf(req, open, 'rpage');
+  const { count: open, ...queue } = reports.open(req.query.rpage);
   res.send(V.admin(req.ctx, m, {
     q, banned,
     site: String(req.query.site || '').trim().slice(0, 100), // fills the site boxes after "act" on a report or member
-    reports: { rows: db.prepare(`SELECT * FROM reports WHERE status = 'open' ORDER BY id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`).all(), page, pages },
+    reports: queue,
     log: db.prepare('SELECT * FROM admin_log ORDER BY id DESC LIMIT 100').all(),
     users: users.map((u) => ({ ...u, until: supporterUntil(u), disk: files.usage(u.username).total, bandwidth: bwToday(u), domain: cfg.CUSTOM_DOMAINS && domains.claimOf(u), sameIp: u.signup_ip ? db.prepare('SELECT COUNT(DISTINCT COALESCE(login_id, id)) n FROM users WHERE signup_ip = ? AND COALESCE(login_id, id) != ?').get(u.signup_ip, u.login_id || u.id).n : 0 })),
     // Custom domains by state, and the failing ones with why; null while the flag is off
@@ -1553,13 +1553,10 @@ main.post('/admin/feature', auth, adminOnly, (req, res) => {
   showAdmin(req, res, { ok: set[2] });
 });
 main.post('/admin/report-close', auth, adminOnly, (req, res) => {
-  const r = db.prepare("SELECT * FROM reports WHERE id = ? AND status = 'open'").get(Number(req.body.id) || 0);
-  if (r) {
-    db.transaction(() => {
-      db.prepare("UPDATE reports SET status = 'closed' WHERE id = ?").run(r.id);
-      adminLog(req, 'close report', r.site, `${r.reason}: ${r.details}`.slice(0, 200));
-    })();
-  }
+  db.transaction(() => {
+    const r = reports.close(req.body.id);
+    if (r) adminLog(req, 'close report', r.site, `${r.reason}: ${r.details}`.slice(0, 200));
+  })();
   res.redirect(Number(req.body.rpage) > 1 ? `/admin?rpage=${Number(req.body.rpage)}` : '/admin'); // back to the page it was closed from
 });
 main.post('/admin/supporter', auth, adminOnly, (req, res) => {
@@ -1661,7 +1658,7 @@ const housekeeping = () => {
     sessions.sweep();
     names.sweep();
     guestbook.sweep();
-    db.prepare('UPDATE reports SET ip = NULL WHERE ip IS NOT NULL AND created_at < ?').run(now() - IP_KEEP);
+    reports.sweep();
     const statsFrom = statsSince();
     db.prepare('DELETE FROM page_views WHERE day < ?').run(statsFrom);
     db.prepare('DELETE FROM referrers WHERE day < ?').run(statsFrom);
