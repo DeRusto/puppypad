@@ -1478,7 +1478,7 @@ const showAdmin = (req, res, m) => {
     site: String(req.query.site || '').trim().slice(0, 100), // fills the site boxes after "act" on a report or member
     reports: { rows: db.prepare(`SELECT * FROM reports WHERE status = 'open' ORDER BY id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`).all(), page, pages },
     log: db.prepare('SELECT * FROM admin_log ORDER BY id DESC LIMIT 100').all(),
-    users: users.map((u) => ({ ...u, until: supporterUntil(u), disk: files.usage(u.username).total, bandwidth: bwToday(u), domain: cfg.CUSTOM_DOMAINS && domains.claimOf(u), sameIp: u.signup_ip ? db.prepare('SELECT COUNT(*) n FROM users WHERE signup_ip = ? AND id != ?').get(u.signup_ip, u.id).n : 0 })),
+    users: users.map((u) => ({ ...u, until: supporterUntil(u), disk: files.usage(u.username).total, bandwidth: bwToday(u), domain: cfg.CUSTOM_DOMAINS && domains.claimOf(u), sameIp: u.signup_ip ? db.prepare('SELECT COUNT(DISTINCT COALESCE(login_id, id)) n FROM users WHERE signup_ip = ? AND COALESCE(login_id, id) != ?').get(u.signup_ip, u.login_id || u.id).n : 0 })),
     // Custom domains by state, and the failing ones with why; null while the flag is off
     domains: cfg.CUSTOM_DOMAINS && domains.summary(),
     signups: db.prepare("SELECT date(created_at / 1000, 'unixepoch') day, COUNT(*) n FROM users WHERE created_at >= unixepoch('now', 'start of day', '-13 days') * 1000 GROUP BY day ORDER BY day DESC").all(),

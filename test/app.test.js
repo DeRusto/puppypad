@@ -2592,6 +2592,20 @@ test('the editor loads CodeMirror and its addons from our own server, cached for
   }
 });
 
+test('admin same-IP flag counts other logins once, not a login\'s own extra sites', async () => {
+  const boss = await cardBoss();
+  const owner = await member('ipowner');
+  db.prepare("UPDATE users SET supporter_until = ? WHERE username = 'ipowner'").run(Date.now() + 86400000);
+  assert.match((await req('post', '/dashboard/sites/new').set('Cookie', owner.cookie).type('form').send({ _csrf: owner.csrf, username: 'ipowner-two' })).headers.location, /ok=/);
+  await member('ipstranger');
+  db.prepare("UPDATE users SET signup_ip = '198.51.100.7' WHERE username IN ('ipowner', 'ipowner-two', 'ipstranger')").run();
+  const rows = (await req('get', '/admin?q=198.51.100.7').set('Cookie', boss.cookie)).text.split('<tr>');
+  const flagOf = (name) => rows.find((r) => r.includes(`>${name}</a>`)).match(/(\d+) other accounts? from this IP/)?.[1];
+  assert.equal(flagOf('ipowner'), '1'); // ipstranger is the only other login; ipowner-two is its own login's site
+  assert.equal(flagOf('ipowner-two'), '1');
+  assert.equal(flagOf('ipstranger'), '1'); // the owner's login counts once, not once per site
+});
+
 test('supporters run several sites under one login; free members cannot', async () => {
   const free = await member('freebie');
   const add = (m, username) => req('post', '/dashboard/sites/new').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, username });
