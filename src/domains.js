@@ -87,10 +87,10 @@ function createDomains({ cfg, logins, sendMail, net }) {
     mine ??= await refreshBaseAddrs();
     const txt = (await net.txt(`_puppypad.${c.host}`)).includes(`puppypad-verify=${c.proof}`);
     const addrs = await net.addrs(c.host);
-    const unknown = addrs.length > 0 && !mine.length;
+    const unknown = !mine.length; // a CNAME whose target can't resolve also gives []: no addresses proves nothing while ours are unknown
     const elsewhere = addrs.filter((a) => !mine.includes(a));
     const points = unknown ? null : addrs.length > 0 && !elsewhere.length;
-    const error = !txt ? 'TXT record not found' : !addrs.length ? `${c.host} has no A or AAAA record` : points === false ? `${c.host} points at ${elsewhere.join(', ')}` : '';
+    const error = !txt ? 'TXT record not found' : unknown ? '' : !addrs.length ? `${c.host} has no A or AAAA record` : points === false ? `${c.host} points at ${elsewhere.join(', ')}` : '';
     return { txt, points, error, deferred: unknown && txt };
   }
 
@@ -217,9 +217,15 @@ function createDomains({ cfg, logins, sendMail, net }) {
     // a day after its last check a claim is due; each run takes the longest-waiting 1/24th, so checks spread over the hours.
     // At least 10, so the outage guard below has enough to go on
     const checked = db.prepare(`SELECT COUNT(*) n FROM custom_domains WHERE state IN ${inList(RECHECKED)}`).get().n;
-    const due = db.prepare(`SELECT * FROM custom_domains WHERE state IN ${inList(RECHECKED)} AND checked_at <= ? ORDER BY checked_at LIMIT ?`).all(t - 23 * HOUR, Math.max(10, Math.ceil(checked / 24)));
+    const due = db.prepare(`SELECT * FROM custom_domains WHERE state IN ${inList(RECHECKED)} AND checked_at <= ? ORDER BY checked_at`).all(t - 23 * HOUR);
+    const batch = Math.max(10, Math.ceil(checked / 24));
     const results = [];
-    for (const c of due) results.push(await recheck(c, mine));
+    // a deferred claim isn't judged and stays due, so it doesn't use up a place: later claims still get their turn
+    for (const c of due) {
+      if (results.length >= batch) break;
+      const r = await recheck(c, mine);
+      if (!r.deferred) results.push(r);
+    }
     const https = results.filter((r) => r.httpsFailed !== undefined);
     // every HTTPS request failing at once is us (Caddy down, or Let's Encrypt), not the members
     const outage = https.length >= 3 && https.every((r) => r.httpsFailed);

@@ -443,3 +443,29 @@ test('after the outage a lookup that works judges a claim pointing elsewhere as 
   assert.match(domains.claimOf(s).last_error, /198\.51\.100\.20/);
   world.addrs.set(c.host, OURS);
 });
+
+test('a claim whose host answers no addresses is not missed while the BASE_HOST lookup fails (a CNAME to us that cannot resolve)', async () => {
+  const { s, c } = await live();
+  world.addrs.set(c.host, []);
+  dueRecheck(c);
+  await baseOutage('empty', () => domains.housekeeping());
+  assert.equal(domains.claimOf(s).misses, 0);
+  assert.equal(domains.claimOf(s).last_error, '');
+  await domains.housekeeping(); // lookups work: no record is a real miss again
+  assert.equal(domains.claimOf(s).misses, 1);
+  assert.match(domains.claimOf(s).last_error, /no A or AAAA/);
+  world.addrs.set(c.host, OURS);
+});
+
+test('claims waiting out a BASE_HOST failure do not crowd a missing TXT out of the daily batch', async () => {
+  const waiting = [];
+  for (let i = 0; i < 11; i++) waiting.push(await live());
+  const broken = await live();
+  world.txt.set(`_puppypad.${broken.c.host}`, []);
+  for (const { c } of waiting) set(c, { checked_at: Date.now() - 3 * DAY });
+  set(broken.c, { checked_at: Date.now() - DAY });
+  await baseOutage('empty', () => domains.housekeeping());
+  assert.equal(domains.claimOf(broken.s).misses, 1);
+  for (const { s } of waiting) assert.equal(domains.claimOf(s).misses, 0);
+  world.txt.set(`_puppypad.${broken.c.host}`, [`puppypad-verify=${broken.c.proof}`]);
+});
