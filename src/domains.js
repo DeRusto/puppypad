@@ -47,9 +47,14 @@ function createDomains({ cfg, logins, sendMail, net }) {
   };
   const end = (c, reason, fields = {}) => update(c, { state: 'ended', end_reason: reason, ended_at: Date.now(), misses: 0, ...fields });
 
-  // BASE_HOST's addresses as last looked up: what every address of a claim must be one of, and what the dashboard shows
+  // BASE_HOST's last non-empty lookup, for the dashboard's records table only. A lookup that fails or comes back empty
+  // never replaces it, and never decides a claim: refreshBaseAddrs returns this lookup's answer, [] when unusable
   let baseAddrs = [];
-  const refreshBaseAddrs = async () => { baseAddrs = await net.addrs(cfg.BASE_HOST); return baseAddrs; };
+  const refreshBaseAddrs = async () => {
+    const found = await net.addrs(cfg.BASE_HOST).catch(() => []);
+    if (found.length) baseAddrs = found;
+    return found;
+  };
 
   // when a login that stopped supporting loses its claims; 0 while it supports
   const graceEnd = (site) => {
@@ -75,15 +80,18 @@ function createDomains({ cfg, logins, sendMail, net }) {
   }
   const remove = (site) => db.prepare('DELETE FROM custom_domains WHERE site_id = ?').run(site.id).changes > 0;
 
-  // the two DNS proofs: the TXT with the claim's proof, and every address one of BASE_HOST's (at least one)
-  async function checkDns(c) {
+  // the two DNS proofs: the TXT with the claim's proof, and every address one of BASE_HOST's (at least one).
+  // `mine` is this run's lookup of BASE_HOST (a manual check looks it up itself). With none, our own addresses are unknown:
+  // points is null and, if nothing else is wrong, deferred is true: the address proof can't be judged either way
+  async function checkDns(c, mine) {
+    mine ??= await refreshBaseAddrs();
     const txt = (await net.txt(`_puppypad.${c.host}`)).includes(`puppypad-verify=${c.proof}`);
     const addrs = await net.addrs(c.host);
-    const mine = baseAddrs.length ? baseAddrs : await refreshBaseAddrs();
+    const unknown = addrs.length > 0 && !mine.length;
     const elsewhere = addrs.filter((a) => !mine.includes(a));
-    const points = addrs.length > 0 && !elsewhere.length;
-    const error = !txt ? 'TXT record not found' : !addrs.length ? `${c.host} has no A or AAAA record` : !points ? `${c.host} points at ${elsewhere.join(', ')}` : '';
-    return { txt, points, error };
+    const points = unknown ? null : addrs.length > 0 && !elsewhere.length;
+    const error = !txt ? 'TXT record not found' : !addrs.length ? `${c.host} has no A or AAAA record` : points === false ? `${c.host} points at ${elsewhere.join(', ')}` : '';
+    return { txt, points, error, deferred: unknown && txt };
   }
 
   // the HTTPS request that makes Caddy issue (or renew) the certificate; a verified claim goes live once it works
@@ -95,9 +103,10 @@ function createDomains({ cfg, logins, sendMail, net }) {
   }
 
   // a pending claim: both proofs pass -> verified, taking over a failing holder; the first to verify wins
-  async function verify(c) {
-    const p = await checkDns(c);
+  async function verify(c, mine) {
+    const p = await checkDns(c, mine);
     if (!byId.get(c.id) || byId.get(c.id).state !== 'pending') return;
+    if (p.deferred) return void update(c, { txt_ok: 1, addrs_ok: 0, last_error: "we can't look up our own address right now, so we will check again soon", checked_at: Date.now() }); // never verified on a guess
     update(c, { txt_ok: +p.txt, addrs_ok: +p.points, last_error: p.error, checked_at: Date.now() });
     if (p.error) return;
     const moved = db.transaction(() => {
@@ -115,21 +124,22 @@ function createDomains({ cfg, logins, sendMail, net }) {
   }
 
   // a daily check of a live or failing claim: { c, error, httpsFailed } (no HTTPS request while DNS is wrong)
-  async function recheck(c) {
-    const p = await checkDns(c);
+  async function recheck(c, mine) {
+    const p = await checkDns(c, mine);
+    if (p.deferred) return { c, deferred: true }; // not judged: no miss, no HTTPS request, no mail; due again next run
     if (p.error) return { c, txt: p.txt, points: p.points, error: p.error };
     if (RECHECKED.includes(byId.get(c.id)?.state)) update(c, { txt_ok: 1, addrs_ok: 1 }); // before the HTTPS request, so ask lets a failing claim get its certificate back
     const ok = await net.https(c.host);
     return { c, txt: true, points: true, error: ok ? '' : HTTPS_ERROR, httpsFailed: !ok };
   }
-  function applyRecheck({ c, txt, points, error }, { mail = true } = {}) {
+  function applyRecheck({ c, txt, points, error, deferred }, { mail = true } = {}) {
     const cur = byId.get(c.id);
-    if (!cur || !RECHECKED.includes(cur.state)) return;
+    if (deferred || !cur || !RECHECKED.includes(cur.state)) return;
     const t = Date.now();
     if (!error) return update(c, { state: 'live', misses: 0, last_error: '', failing_since: 0, txt_ok: 1, addrs_ok: 1, checked_at: t });
     const misses = cur.misses + 1;
     const failing = cur.state === 'failing' || misses >= MISSES;
-    update(c, { misses, last_error: error, txt_ok: +txt, addrs_ok: +points, checked_at: t, ...(failing && cur.state === 'live' ? { state: 'failing', failing_since: t } : {}) });
+    update(c, { misses, last_error: error, txt_ok: +txt, addrs_ok: points === null ? cur.addrs_ok : +points, checked_at: t, ...(failing && cur.state === 'live' ? { state: 'failing', failing_since: t } : {}) });
     if (!mail) return;
     const site = siteOf(c);
     if (misses === 1 && cur.state === 'live') {
@@ -148,8 +158,9 @@ function createDomains({ cfg, logins, sendMail, net }) {
     else if (c.state === 'verified' && c.checked_at < Date.now() - HOUR) await goLive(c);
     else if (c.state === 'live' || c.state === 'failing') {
       const r = await recheck(c);
+      if (r.deferred) return claimOf(site); // our own address is unknown: nothing to show or count
       if (!r.error) applyRecheck(r);
-      else if (RECHECKED.includes(byId.get(c.id)?.state)) update(c, { last_error: r.error, txt_ok: +r.txt, addrs_ok: +r.points });
+      else if (RECHECKED.includes(byId.get(c.id)?.state)) update(c, { last_error: r.error, txt_ok: +r.txt, addrs_ok: r.points === null ? c.addrs_ok : +r.points });
     }
     return claimOf(site);
   }
@@ -181,7 +192,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
       }
       return;
     }
-    await refreshBaseAddrs().catch(() => {});
+    const mine = await refreshBaseAddrs(); // this run's lookup: every judgment below uses it, or defers when it is empty
     const active = (where = '') => db.prepare(`SELECT * FROM custom_domains WHERE state != 'ended' ${where} ORDER BY id`).all();
     for (const c of active()) {
       const site = siteOf(c);
@@ -201,14 +212,14 @@ function createDomains({ cfg, logins, sendMail, net }) {
     }
     for (const c of active(`AND state IN ('pending', 'verified') AND created_at < ${t - PENDING_DAYS * DAY}`)) end(c, 'expired');
     const verifiedNow = new Set(); // already had this run's HTTPS request
-    for (const c of active("AND state = 'pending'")) { await verify(c); verifiedNow.add(c.id); }
+    for (const c of active("AND state = 'pending'")) { await verify(c, mine); verifiedNow.add(c.id); }
     for (const c of active("AND state = 'verified'")) if (!verifiedNow.has(c.id)) await goLive(c);
     // a day after its last check a claim is due; each run takes the longest-waiting 1/24th, so checks spread over the hours.
     // At least 10, so the outage guard below has enough to go on
     const checked = db.prepare(`SELECT COUNT(*) n FROM custom_domains WHERE state IN ${inList(RECHECKED)}`).get().n;
     const due = db.prepare(`SELECT * FROM custom_domains WHERE state IN ${inList(RECHECKED)} AND checked_at <= ? ORDER BY checked_at LIMIT ?`).all(t - 23 * HOUR, Math.max(10, Math.ceil(checked / 24)));
     const results = [];
-    for (const c of due) results.push(await recheck(c));
+    for (const c of due) results.push(await recheck(c, mine));
     const https = results.filter((r) => r.httpsFailed !== undefined);
     // every HTTPS request failing at once is us (Caddy down, or Let's Encrypt), not the members
     const outage = https.length >= 3 && https.every((r) => r.httpsFailed);
