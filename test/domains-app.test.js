@@ -256,7 +256,8 @@ test('/admin finds sites by custom host, counts claims, and detaches a domain wi
   assert.match(page, /admdog/);
   assert.match(page, /adm\.example \(live\)/);
   assert.match(page, /Failing domains/);
-  assert.match(page, /sick\.example<\/td><td>sickdog<\/td><td>TXT record not found/);
+  assert.match(page, /<table class="fit"><tr><th>Domain<\/th>/);
+  assert.match(page, /sick\.example<br><small>sickdog<\/small><\/td><td>TXT record not found/);
   const r = await req('post', '/admin/ban').set('Cookie', boss.cookie).type('form').send({ _csrf: boss.csrf, site: 'admdog', action: 'detach', reason: 'phishing pages' });
   assert.equal(r.status, 200);
   assert.equal(app.domains.claimOf(row('admdog')).end_reason, 'moderator');
