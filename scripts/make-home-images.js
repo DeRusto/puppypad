@@ -4,7 +4,7 @@ const path = require('path');
 const sharp = require('sharp');
 
 const ASSETS = path.join(__dirname, '..', 'src', 'assets');
-const NAMES = ['pup-hero', 'pup-accident', 'pup-guestbook'];
+const NAMES = ['pup-hero', 'pup-accident', 'pup-guestbook', 'pup-coder'];
 const WIDTHS = [180, 360]; // the home page shows them 180 CSS px wide: 1x and 2x
 
 (async () => {

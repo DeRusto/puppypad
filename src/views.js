@@ -86,7 +86,7 @@ ${sotw ? `<section class="box"><h2>Site of the week</h2><div class="sotw">${shot
 <h3><a href="${esc(ctx.cfg.siteUrl(sotw.username))}">${nameTag(ctx, sotw.username)}</a> <a href="/site/${esc(sotw.username)}" class="t">[profile]</a></h3>
 ${sotw.tagline ? `<p>${esc(sotw.tagline)}</p>` : ''}${sotw.tags ? `<p class="t">${tagLinks(sotw.tags)}</p>` : ''}
 <p class="note">${sotw.followers} follower${sotw.followers === 1 ? '' : 's'} | ${sotw.hits} hits</p></div></div></section>` : ''}
-${picks.length ? `<section class="box split"><div><h2>Staff picks</h2>${cards(ctx, picks)}</div><img src="/img/pup-coder.webp" alt="Cartoon puppy typing code on a retro computer" width="180" height="120" loading="lazy"></section>` : ''}
+${picks.length ? `<section class="box split"><div><h2>Staff picks</h2>${cards(ctx, picks)}</div><img src="/img/pup-coder-180.webp" srcset="/img/pup-coder-180.webp 180w, /img/pup-coder-360.webp 360w" sizes="180px" alt="Cartoon puppy typing code on a retro computer" width="180" height="120" loading="lazy"></section>` : ''}
 <section class="box split"><div><h2>Fresh accidents <small>(recently updated)</small></h2>${cards(ctx, recent)}<p class="mt"><a href="/browse">See them all in the dog park &gt;&gt;</a></p></div>
 <img src="/img/pup-accident-180.webp" srcset="/img/pup-accident-180.webp 180w, /img/pup-accident-360.webp 360w" sizes="180px" alt="Cartoon puppy looking sheepish next to a puddle on its pad" width="180" height="116" loading="lazy"></section>
 <section class="box split"><div><h2>New puppies <small>(just joined)</small></h2>${siteList(ctx, newest)}</div>
