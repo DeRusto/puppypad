@@ -1490,6 +1490,21 @@ test('a new site asks not to be indexed until it is listed', async () => {
   assert.equal((await req('get', '/site/freshpad')).headers['x-robots-tag'], undefined);
 });
 
+test('unhide notices say back in the listings only when the Site is listed', async () => {
+  const boss = await cardBoss();
+  const fresh = await member('notyet');
+  const toggle = async (hidden) => decodeURIComponent((await req('post', '/dashboard/hidden').set('Cookie', fresh.cookie).type('form').send({ _csrf: fresh.csrf, hidden })).headers.location);
+  assert.match(await toggle('1'), /Your site is hidden from browsing\./);
+  assert.match(await toggle('0'), /Your site is no longer hidden by you\. It joins the listings once it has an edit/);
+  assert.doesNotMatch(await toggle('1'), /back in the listings/);
+  assert.match(await toggle('0'), /no longer hidden by you/);
+  assert.match((await post(boss, '/admin/hide', { site: 'notyet', action: 'hide', reason: 'gray-area game embed' })).text, /notyet is hidden from browsing/);
+  const lifted = (await post(boss, '/admin/hide', { site: 'notyet', action: 'unhide' })).text;
+  assert.match(lifted, /notyet is no longer hidden by a moderator\./);
+  assert.doesNotMatch(lifted, /back in the listings/);
+  assert.doesNotMatch((await req('get', '/browse')).text, /notyet/);
+});
+
 test('bandwidth guard: daily cap per site, hotlinked media throttled, usage on dashboard and admin', async () => {
   const m = await member('bigpad');
   await upload(m, 'index.html', '<p>hi</p>');
