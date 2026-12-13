@@ -55,6 +55,43 @@ test('follow, comment and like are refused as gone when the target is not Online
   assert.equal(social.comment(me, null, 'hi', { ip: ip() }), 'gone');
 });
 
+test('a Site cannot like its own Update or spend a like attempt on it', () => {
+  const me = add({ note_mail: 'like' });
+  const self = on(me, update(me));
+  const other = add();
+  const theirs = on(other, update(other));
+  const sent = mail.length;
+  const refused = social.like(me, self);
+
+  assert.equal(social.details([self.ev], null)[0].likes, 0);
+  assert.equal(refused, 'gone');
+  assert.equal(db.prepare('SELECT 1 FROM likes WHERE event_id = ? AND user_id = ?').get(self.ev.id, me.id), undefined);
+  assert.deepEqual(social.notifications(me, 1).rows, []);
+  assert.equal(mail.length, sent);
+  for (let attempt = 0; attempt < 60; attempt++) {
+    assert.equal(social.like(me, theirs), 'ok');
+  }
+  assert.equal(social.like(me, theirs), 'limited');
+});
+
+test('another Site can like and unlike an Update and the owner is notified', () => {
+  const owner = add({ note_mail: 'like' });
+  const visitor = add();
+  const target = on(owner, update(owner));
+  const sent = mail.length;
+  const details = (viewer) => social.details([target.ev], viewer)[0];
+
+  assert.equal(details(null).likes, 0);
+  assert.equal(social.like(visitor, target), 'ok');
+  assert.equal(details(null).likes, 1);
+  assert.equal(details(visitor).liked, true);
+  assert.deepEqual(social.notifications(owner, 1).rows.map((note) => [note.kind, note.actor]), [['like', visitor.id]]);
+  assert.deepEqual(mail.slice(sent).map((m) => m[1]), [`${visitor.username} liked your update on Pad`]);
+  assert.equal(social.unlike(visitor, target), 'ok');
+  assert.equal(details(null).likes, 0);
+  assert.equal(details(visitor).liked, false);
+});
+
 test('a Block applies both ways: neither member can follow, comment on or like the other, and a blocked comment looks sent', () => {
   const a = add();
   const b = add();

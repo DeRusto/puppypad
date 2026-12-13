@@ -67,7 +67,7 @@ function createSocial({ cfg, logins, listing, sendMail }) {
   // the member whose profile or Update it is can delete any comment there
   const deleteComment = (me, id) => { db.prepare('DELETE FROM comments WHERE id = ? AND user_id = ?').run(Number(id) || 0, me.id); return 'ok'; };
   function like(me, on) {
-    if (!on || !on.ev || me.banned || !listing.isOnline(on.owner)) return 'gone';
+    if (!on || !on.ev || gone(me, on.owner)) return 'gone';
     if (blockedEither(me, on.owner)) return 'ok';
     if (!U.limit(`like:${me.id}`, 60, 3600000)) return 'limited';
     if (db.prepare('INSERT OR IGNORE INTO likes (event_id, user_id, created_at) VALUES (?,?,?)').run(on.ev.id, me.id, Date.now()).changes) notify(on.owner, me, 'like');
