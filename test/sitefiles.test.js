@@ -279,3 +279,32 @@ test('brokenLinks lists links and images that point at missing files, resolved l
   assert.deepEqual(broken, ['index.html /about/', 'index.html /nope/', 'index.html gone.png', 'index.html old.html?x=1', 'page.html /pics', 'page.html dog.txt']);
   assert.deepEqual((await files.list(site)).sort(), ['about.html', 'away.html', 'cat.png', 'index.html', 'page.html', 'pics/cat.png.txt']);
 });
+
+test('brokenLinks ignores text a browser never reads as an attribute, but still finds live links around it', async () => {
+  const site = await newSite();
+  files.write(site, 'about.html', '<p>about</p>');
+  files.write(site, 'app.js', 'x');
+  files.write(site, 'index.html', `<!-- <a href="old.html">old</a> -->
+<script>el.src = "pics/" + n + ".png"; img.src='later.png'; document.write('<a href="in-script.html">')</script>
+<style>.a { background: url(x.png) } /* <a href="in-style.html"> */</style>
+<textarea><a href="in-textarea.html">x</a></textarea>
+<template><img src="in-template.png"></template>
+<noscript><img src="in-noscript.png"></noscript>
+<SCRIPT SRC="app.js"></SCRIPT> <script src="missing.js"></script>
+<a href="about.html" title="see href=fake-title.html">ok</a> <a data-href="fake-data.html" href="about.html">ok</a>
+<!-- one --> <a href="gone-after-comments.html">real</a> <!-- two <a href="old2.html"> -->
+<a href="/also-gone">real</a>`);
+  const broken = (await files.brokenLinks(site)).map((b) => b.link);
+  assert.deepEqual(broken, ['missing.js', 'gone-after-comments.html', '/also-gone']);
+});
+
+test('brokenLinks: a commented-out <base> changes nothing, and an unterminated comment or script runs to the end of the page', async () => {
+  const site = await newSite();
+  files.write(site, 'pics/cat.png', 'x');
+  files.write(site, 'a.html', '<!-- <base href="/pics/"> --><a href="cat.png">gone</a>');
+  files.write(site, 'b.html', '<base href="/pics/"><img src="cat.png"><a href="missing.html">x</a><!-- <a href="never.html">');
+  files.write(site, 'c.html', '<a href="missing2.html">x</a><script>var a = "<a href=never2.html>"');
+  files.write(site, 'd.html', '<!-- x --!><a href="missing3.html">x</a><!--><a href="missing4.html">y</a>');
+  const broken = (await files.brokenLinks(site)).map((b) => `${b.file} ${b.link}`).sort();
+  assert.deepEqual(broken, ['a.html cat.png', 'b.html missing.html', 'c.html missing2.html', 'd.html missing3.html', 'd.html missing4.html']);
+});
