@@ -6,7 +6,8 @@ const { createReports } = require('./reports');
 
 const NAME_HOLD = 90 * 86400000;
 
-// files.rename(oldName, newName) moves a Site's folder (Site files); moveReports(oldName, newName) moves its reports (src/reports.js)
+// files.rename(oldName, newName) moves a Site's folder (Site files); moveReports(oldName, newName) moves its reports
+// (src/reports.js; the server passes its reports module's, the default is a plain one so the module works on its own)
 function createNames({ files, moveReports = createReports().rename }) {
   const holdOf = (name) => db.prepare('SELECT user_id FROM released_names WHERE name = ? AND released_at > ?').get(String(name), Date.now() - NAME_HOLD);
   // a Site has it or it is held; `by` may take back a name it gave up itself

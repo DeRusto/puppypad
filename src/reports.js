@@ -6,9 +6,10 @@ const { db } = require('./db');
 const U = require('./util');
 
 const { DAY, PER_PAGE } = U;
-const IP_KEEP = 90 * DAY; // reporter IPs are erased after this; the privacy page promises it
+const IP_KEEP = 90 * DAY; // reporter IPs are erased after this (src/guestbook.js keeps its own); the privacy page promises it
 
-// sendMail(to, subject, text) mails cfg.ABUSE_EMAIL about each new report; only file and autoFlag use cfg or sendMail
+// sendMail(to, subject, text) mails cfg.ABUSE_EMAIL about each new report; only file and autoFlag use cfg or sendMail,
+// so a module made without them (the default Site files, logins and names fall back on) may only close, rename and sweep
 function createReports({ cfg, sendMail } = {}) {
   const mailAbuse = (kind, site, text) => sendMail(cfg.ABUSE_EMAIL, `[${cfg.SITE_NAME}] ${kind}: ${site}`, `${text}\n\nReview: ${cfg.BASE_URL}/admin`);
 
@@ -52,4 +53,4 @@ function createReports({ cfg, sendMail } = {}) {
   return { file, autoFlag, open, close, closeFor, rename, sweep };
 }
 
-module.exports = { createReports, IP_KEEP };
+module.exports = { createReports };

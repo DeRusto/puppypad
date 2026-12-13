@@ -12,7 +12,8 @@ const WITH_LOGIN = 2;
 
 // cfg for the admin list and limits; removeSite(site) deletes a site's folder, screenshot and history (Site files);
 // dropShot(site) deletes its screenshot; holdName(name) holds a deleted Site's name (src/names.js);
-// closeReports(site) closes every report on a Site taken down (src/reports.js)
+// closeReports(site) closes every report on a Site taken down (src/reports.js); the server passes its reports module's,
+// the default is a plain one so the module works on its own, as in its tests
 function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = createReports().closeFor }) {
   const byId = db.prepare('SELECT * FROM users WHERE id = ?');
   const idOf = (site) => site.login_id || site.id;
