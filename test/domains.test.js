@@ -34,10 +34,14 @@ const OURS = ['203.0.113.7', '2001:db8::7'];
 const cfg = { CUSTOM_DOMAINS: true, BASE_HOST: BASE, BASE_URL: `http://${BASE}`, SITE_NAME: 'PuppyPad', ABUSE_EMAIL: `abuse@${BASE}`, ADMIN_EMAILS: new Set(), subdomainHost: (name) => `${name}.${BASE}` };
 const logins = createLogins({ cfg, removeSite: () => {}, holdName: () => {} });
 // what the world's DNS says, and whether an HTTPS request to a host gets through Caddy
-const world = { txt: new Map(), addrs: new Map(), https: new Map() };
+const world = { txt: new Map(), addrs: new Map(), https: new Map(), baseLookup: 'ok' }; // baseLookup: 'ok', 'empty' (the resolver answers nothing) or 'throws'
 const net = {
   txt: async (name) => world.txt.get(name) || [],
-  addrs: async (name) => (name === BASE ? OURS : world.addrs.get(name) || []),
+  addrs: async (name) => {
+    if (name !== BASE) return world.addrs.get(name) || [];
+    if (world.baseLookup === 'throws') throw new Error('resolver down');
+    return world.baseLookup === 'empty' ? [] : OURS;
+  },
   // a function stands in for Caddy, which only gets a certificate when tls-check approves
   https: async (host) => { const v = world.https.get(host); return typeof v === 'function' ? v(host) : v ?? true; },
 };
@@ -361,4 +365,107 @@ test('an hourly run that starts while the last is still going is skipped', async
   await first;
   await slow.housekeeping();
   assert.equal(refreshes, 2);
+});
+
+// ---------- BASE_HOST lookup failures (#180) ----------
+// a lookup of our own addresses that fails says nothing about the member's DNS
+const baseOutage = async (how, fn) => { world.baseLookup = how; try { await fn(); } finally { world.baseLookup = 'ok'; } };
+
+for (const how of ['empty', 'throws']) {
+  test(`a healthy live claim is not missed, mailed or stopped by a ${how} BASE_HOST lookup, and the last-known addresses stay`, async () => {
+    const { s, c } = await live();
+    await domains.refreshBaseAddrs();
+    dueRecheck(c);
+    const due = domains.claimOf(s).checked_at;
+    const sent = mail.length;
+    await baseOutage(how, () => domains.housekeeping());
+    const now = domains.claimOf(s);
+    assert.equal(now.state, 'live');
+    assert.equal(now.misses, 0);
+    assert.equal(now.last_error, '');
+    assert.equal(mail.length, sent);
+    assert.equal(domains.siteFor(c.host), s.username);
+    assert.deepEqual(domains.baseAddrs(), OURS);
+    assert.equal(now.checked_at, due); // not judged, so still due for the next run
+  });
+
+  test(`with no cached addresses, a ${how} BASE_HOST lookup leaves live claims alone in the daily run and in Check now`, async () => {
+    const { s, c } = await live();
+    const cold = createDomains({ cfg, logins, sendMail, net });
+    dueRecheck(c);
+    const sent = mail.length;
+    await baseOutage(how, async () => {
+      await cold.housekeeping();
+      assert.equal((await cold.check(s)).state, 'live');
+    });
+    const now = domains.claimOf(s);
+    assert.equal(now.misses, 0);
+    assert.equal(now.last_error, '');
+    assert.equal(now.addrs_ok, 1);
+    assert.equal(mail.length, sent);
+    assert.deepEqual(cold.baseAddrs(), []);
+  });
+
+  test(`a ${how} BASE_HOST lookup does not verify a pending claim, in the daily run or Check now; it verifies once the lookup works`, async () => {
+    const s = site();
+    const c = claim(s);
+    point(c);
+    const cold = createDomains({ cfg, logins, sendMail, net });
+    await baseOutage(how, async () => {
+      assert.equal((await cold.check(s)).state, 'pending');
+      await cold.housekeeping();
+    });
+    assert.equal(domains.claimOf(s).state, 'pending');
+    assert.equal(domains.siteFor(c.host), undefined);
+    assert.equal(domains.ask(c.host), false);
+    assert.equal((await cold.check(s)).state, 'live');
+  });
+}
+
+test('a missing TXT record still counts as a miss while the BASE_HOST lookup fails', async () => {
+  const { s, c } = await live();
+  world.txt.set(`_puppypad.${c.host}`, []);
+  dueRecheck(c);
+  await baseOutage('empty', () => domains.housekeeping());
+  assert.equal(domains.claimOf(s).misses, 1);
+  assert.match(domains.claimOf(s).last_error, /TXT/);
+  world.txt.set(`_puppypad.${c.host}`, [`puppypad-verify=${c.proof}`]);
+});
+
+test('after the outage a lookup that works judges a claim pointing elsewhere as before', async () => {
+  const { s, c } = await live();
+  world.addrs.set(c.host, ['198.51.100.20']);
+  dueRecheck(c);
+  await baseOutage('empty', () => domains.housekeeping());
+  assert.equal(domains.claimOf(s).misses, 0);
+  await domains.housekeeping(); // the lookup works again; the claim was never judged, so it is still due
+  assert.equal(domains.claimOf(s).misses, 1);
+  assert.match(domains.claimOf(s).last_error, /198\.51\.100\.20/);
+  world.addrs.set(c.host, OURS);
+});
+
+test('a claim whose host answers no addresses is not missed while the BASE_HOST lookup fails (a CNAME to us that cannot resolve)', async () => {
+  const { s, c } = await live();
+  world.addrs.set(c.host, []);
+  dueRecheck(c);
+  await baseOutage('empty', () => domains.housekeeping());
+  assert.equal(domains.claimOf(s).misses, 0);
+  assert.equal(domains.claimOf(s).last_error, '');
+  await domains.housekeeping(); // lookups work: no record is a real miss again
+  assert.equal(domains.claimOf(s).misses, 1);
+  assert.match(domains.claimOf(s).last_error, /no A or AAAA/);
+  world.addrs.set(c.host, OURS);
+});
+
+test('claims waiting out a BASE_HOST failure do not crowd a missing TXT out of the daily batch', async () => {
+  const waiting = [];
+  for (let i = 0; i < 11; i++) waiting.push(await live());
+  const broken = await live();
+  world.txt.set(`_puppypad.${broken.c.host}`, []);
+  for (const { c } of waiting) set(c, { checked_at: Date.now() - 3 * DAY });
+  set(broken.c, { checked_at: Date.now() - DAY });
+  await baseOutage('empty', () => domains.housekeeping());
+  assert.equal(domains.claimOf(broken.s).misses, 1);
+  for (const { s } of waiting) assert.equal(domains.claimOf(s).misses, 0);
+  world.txt.set(`_puppypad.${broken.c.host}`, [`puppypad-verify=${broken.c.proof}`]);
 });
