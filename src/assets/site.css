@@ -80,7 +80,8 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 th.num{text-align:right}
 /* .fit: a table that wraps to its box instead of scrolling; long names, emails and IPs break anywhere */
 .fit td:first-child,.fit small{overflow-wrap:anywhere}
-@media (max-width:640px){.fit th:first-child{width:100%}}
+/* on the narrowest screens the site cell gets its own full-width line, the other cells share the next one */
+@media (max-width:640px){.fit tr{display:flex;flex-wrap:wrap}.fit th,.fit td{flex:1 1 0;min-width:0}.fit th:first-child,.fit td:first-child{flex-basis:100%;border-bottom:0;padding-bottom:0}}
 .sites{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .sites small,.note{color:var(--soft);font-size:13px}
 code,pre{font:14px "Courier New",monospace;color:var(--pee);background:var(--ink)}
