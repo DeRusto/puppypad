@@ -77,6 +77,10 @@ th,td{border-bottom:2px solid var(--quilt);padding:6px 8px;text-align:left;verti
 th{color:var(--soft);font-weight:400;font-size:12px;text-transform:uppercase;letter-spacing:.06em;border-bottom-color:var(--edge)}
 tr:hover td{background:#fff}
 td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+th.num{text-align:right}
+/* .fit: a table that wraps to its box instead of scrolling; long names, emails and IPs break anywhere */
+.fit td:first-child,.fit small{overflow-wrap:anywhere}
+@media (max-width:640px){.fit th:first-child{width:100%}}
 .sites{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .sites small,.note{color:var(--soft);font-size:13px}
 code,pre{font:14px "Courier New",monospace;color:var(--pee);background:var(--ink)}
