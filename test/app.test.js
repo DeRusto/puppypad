@@ -853,6 +853,11 @@ test('admin actions land in the moderation log', async () => {
   db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES ('logged', 'Spam', 'buy pills', ?)").run(Date.now());
   const rid = db.prepare("SELECT id FROM reports WHERE site = 'logged'").get().id;
   const post = (url, body) => req('post', url).set('Cookie', cookie).type('form').send({ _csrf: csrf, ...body });
+  // the browser asks for the takedown reason too; Restore and Delete skip that check
+  const adminPage = (await req('get', '/admin?site=logged').set('Cookie', cookie)).text;
+  assert.match(adminPage, /<input type="text" id="breason" name="reason" maxlength="200" required>/);
+  assert.match(adminPage, /<button name="action" value="unban" formnovalidate>Restore<\/button>/);
+  assert.match(adminPage, /<button name="action" value="delete" class="danger" formnovalidate>/);
   await post('/admin/report-close', { id: rid });
   for (const reason of [undefined, '', ' \t ', [' ', ' ']]) {
     const refused = await post('/admin/ban', { site: 'logged', action: 'ban', reason });
