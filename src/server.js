@@ -264,13 +264,13 @@ site.get('/_hw/status.svg', (req, res) => res.set('Cache-Control', 'public, max-
 
 // signing, spam rules, owner tools and mail (src/guestbook.js); the routes here read forms and render
 const guestbook = createGuestbook({ cfg, logins, sendMail, listing });
-site.get('/_hw/guestbook', (req, res) => res.set('Cache-Control', 'no-store').send(V.guestbook(guestbook.page(req.owner, req.query.page), '', W.gbTheme(req.query.theme))));
+site.get('/_hw/guestbook', (req, res) => res.set('Cache-Control', 'no-store').send(V.guestbook(cfg, guestbook.page(req.owner, req.query.page), '', W.gbTheme(req.query.theme))));
 site.post('/_hw/guestbook', express.urlencoded({ extended: false, limit: '8kb' }), bodyDefault, (req, res) => {
   const theme = W.gbTheme(req.query.theme);
   // website is the hidden field only bots fill
   const result = guestbook.sign(req.owner, { name: req.body.name, message: req.body.message, ip: req.ip, bot: !!req.body.website });
   const fail = { missing: [400, 'Name and message are both required.'], limited: [429, 'Too many entries from you. Try again in ten minutes.'], word: [400, 'Your entry contains a word the owner has blocked.'] }[result];
-  if (fail) return res.status(fail[0]).send(V.guestbook(guestbook.page(req.owner, req.query.page), fail[1], theme));
+  if (fail) return res.status(fail[0]).send(V.guestbook(cfg, guestbook.page(req.owner, req.query.page), fail[1], theme));
   res.redirect(`/_hw/guestbook${theme === 'classic' ? '' : `?theme=${theme}`}`);
 });
 
@@ -471,6 +471,13 @@ main.get('/img/pup-guestbook.webp', asset('pup-guestbook.webp', 'image/webp'));
 for (const name of ['pup-hero', 'pup-accident', 'pup-guestbook', 'pup-coder']) {
   for (const width of [180, 360]) main.get(`/img/${name}-${width}.webp`, asset(`${name}-${width}.webp`, 'image/webp'));
 }
+// self-hosted Comic Neue (SIL OFL, licence beside it); the files never change under these names
+const FONT_FILES = new Map([['comic-neue-regular.woff2', 'font/woff2'], ['comic-neue-bold.woff2', 'font/woff2'], ['OFL.txt', 'text/plain']]);
+main.get('/fonts/:file', (req, res) => {
+  const type = FONT_FILES.get(req.params.file);
+  if (!type) return res.sendStatus(404);
+  res.set('Cache-Control', 'public, max-age=2592000').set('Access-Control-Allow-Origin', '*').type(type).sendFile(path.join(ASSETS_DIR, 'fonts', req.params.file));
+});
 // backgrounds, buttons and effects member pages load from here, so they cache for a long time
 main.get('/assets/:kind/:file', (req, res) => {
   const rel = `${req.params.kind}/${req.params.file}`;
