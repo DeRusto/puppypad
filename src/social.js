@@ -67,7 +67,7 @@ function createSocial({ cfg, logins, listing, sendMail }) {
   // the member whose profile or Update it is can delete any comment there
   const deleteComment = (me, id) => { db.prepare('DELETE FROM comments WHERE id = ? AND user_id = ?').run(Number(id) || 0, me.id); return 'ok'; };
   function like(me, on) {
-    if (!on || !on.ev || me.banned || !listing.isOnline(on.owner)) return 'gone';
+    if (!on || !on.ev || gone(me, on.owner)) return 'gone';
     if (blockedEither(me, on.owner)) return 'ok';
     if (!U.limit(`like:${me.id}`, 60, 3600000)) return 'limited';
     if (db.prepare('INSERT OR IGNORE INTO likes (event_id, user_id, created_at) VALUES (?,?,?)').run(on.ev.id, me.id, Date.now()).changes) notify(on.owner, me, 'like');
@@ -108,7 +108,7 @@ function createSocial({ cfg, logins, listing, sendMail }) {
     const cs = db.prepare(`SELECT * FROM (SELECT c.*, u.username, ROW_NUMBER() OVER (PARTITION BY c.event_id ORDER BY c.id DESC) rn, COUNT(*) OVER (PARTITION BY c.event_id) total
       ${COMMENTS} c.event_id IN (SELECT value FROM json_each(@ids)) AND ${ONLINE} AND ${unblocked('c.author_id', 'c.user_id')}) WHERE rn <= ${PREVIEW} ORDER BY id`).all(at);
     const likes = db.prepare(`SELECT l.event_id, COUNT(*) n, MAX(l.user_id = @viewer) mine FROM likes l JOIN events e ON e.id = l.event_id JOIN users u ON u.id = l.user_id
-      WHERE l.event_id IN (SELECT value FROM json_each(@ids)) AND ${ONLINE} AND ${unblocked('l.user_id', 'e.user_id')} GROUP BY l.event_id`).all(at);
+      WHERE l.event_id IN (SELECT value FROM json_each(@ids)) AND l.user_id <> e.user_id AND ${ONLINE} AND ${unblocked('l.user_id', 'e.user_id')} GROUP BY l.event_id`).all(at);
     return events.map((e) => {
       const l = likes.find((x) => x.event_id === e.id);
       const mine = cs.filter((c) => c.event_id === e.id);
