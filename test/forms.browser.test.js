@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { chromium } = require('playwright');
 
 const PORT = 3996;
 const base = `http://localhost:${PORT}`;
@@ -20,7 +19,7 @@ let skip;
 before(async () => {
   server = app.listen(PORT);
   try {
-    browser = await chromium.launch();
+    browser = await require('playwright').chromium.launch();
   } catch (e) {
     if (process.env.CI) throw e;
     skip = `no browser installed (${e.message.split('\n')[0]})`;
@@ -29,7 +28,7 @@ before(async () => {
 
 after(async () => {
   if (browser) await browser.close();
-  server.close();
+  if (server) server.close();
 });
 
 const fields = 'input:not([type]), input:is([type=text], [type=search], [type=email], [type=password], [type=number], [type=file], [type=tel], [type=url]), textarea, select';
