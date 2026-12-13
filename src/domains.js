@@ -95,18 +95,20 @@ function createDomains({ cfg, logins, sendMail, net }) {
   }
 
   // the HTTPS request that makes Caddy issue (or renew) the certificate; a verified claim goes live once it works
-  // The DNS proofs are re-checked first: Caddy may hold a cached certificate that passes without them. A claim whose records
-  // are gone stays verified (the claim's expiry and the hourly retry deal with it); an unknown address of ours judges nothing
-  async function goLive(c, mine) {
-    const p = await checkDns(c, mine);
-    const cur = byId.get(c.id);
-    if (!cur || cur.state !== 'verified') return;
-    if (p.deferred) return;
-    if (p.error) return void update(c, { txt_ok: +p.txt, addrs_ok: +p.points, last_error: p.error, checked_at: Date.now() });
+  async function goLive(c) {
     const ok = await net.https(c.host);
     const now = byId.get(c.id);
     if (!now || now.state !== 'verified') return; // removed or ended meanwhile
     update(c, ok ? { state: 'live', live_at: Date.now(), misses: 0, last_error: '', checked_at: Date.now() } : { last_error: HTTPS_ERROR, checked_at: Date.now() });
+  }
+
+  // the retry of a verified claim: its DNS proofs first, since Caddy may hold a cached certificate that passes without them.
+  // A claim whose records are gone stays verified (its expiry deals with it); an unknown address of ours judges nothing
+  async function retryLive(c, mine) {
+    const p = await checkDns(c, mine);
+    if (byId.get(c.id)?.state !== 'verified' || p.deferred) return;
+    if (p.error) return void update(c, { txt_ok: +p.txt, addrs_ok: +p.points, last_error: p.error, checked_at: Date.now() });
+    await goLive(c);
   }
 
   // a pending claim: both proofs pass -> verified, taking over a failing holder; the first to verify wins
@@ -127,7 +129,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
     if (moved) {
       mailTo(moved, `${moved.host} now shows another site`, `Another site proved it owns ${moved.host}, so it no longer shows your site. Your site is back at ${sub(siteOf(moved))}.`);
     }
-    await goLive(c, mine);
+    await goLive(c);
   }
 
   // a daily check of a live or failing claim: { c, error, httpsFailed } (no HTTPS request while DNS is wrong)
@@ -162,7 +164,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
     const c = claimOf(site);
     if (!on() || !c) return c;
     if (c.state === 'pending') await verify(c);
-    else if (c.state === 'verified' && c.checked_at < Date.now() - HOUR) await goLive(c);
+    else if (c.state === 'verified' && c.checked_at < Date.now() - HOUR) await retryLive(c);
     else if (c.state === 'live' || c.state === 'failing') {
       const r = await recheck(c);
       if (r.deferred) return claimOf(site); // our own address is unknown: nothing to show or count
@@ -220,7 +222,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
     for (const c of active(`AND state IN ('pending', 'verified') AND created_at < ${t - PENDING_DAYS * DAY}`)) end(c, 'expired');
     const verifiedNow = new Set(); // already had this run's HTTPS request
     for (const c of active("AND state = 'pending'")) { await verify(c, mine); verifiedNow.add(c.id); }
-    for (const c of active("AND state = 'verified'")) if (!verifiedNow.has(c.id)) await goLive(c, mine);
+    for (const c of active("AND state = 'verified'")) if (!verifiedNow.has(c.id)) await retryLive(c, mine);
     // a day after its last check a claim is due; each run takes the longest-waiting 1/24th, so checks spread over the hours.
     // At least 10, so the outage guard below has enough to go on
     const checked = db.prepare(`SELECT COUNT(*) n FROM custom_domains WHERE state IN ${inList(RECHECKED)}`).get().n;

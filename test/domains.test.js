@@ -150,6 +150,16 @@ test('a failed BASE_HOST lookup does not stop or mark a verified claim, and it g
   assert.equal(domains.claimOf(s).state, 'live');
 });
 
+test('first verification goes live on one DNS lookup of the host, not two', async () => {
+  const s = site();
+  const c = claim(s);
+  point(c);
+  let lookups = 0;
+  const counting = createDomains({ cfg, logins, sendMail, net: { ...net, addrs: async (name) => { if (name === c.host) lookups++; return net.addrs(name); } } });
+  assert.equal((await counting.check(s)).state, 'live');
+  assert.equal(lookups, 1);
+});
+
 test('a pending claim says which record is missing until both are right', async () => {
   const s = site();
   const c = claim(s);
