@@ -54,9 +54,11 @@ const ago = (t) => {
 // a site's name, plus the supporter icon while its login supports; every place that lists names goes through here
 const isSup = (ctx, name) => !!ctx.supporters?.has(name);
 const nameTag = (ctx, name) => `${esc(name)}${isSup(ctx, name) ? `<img class="badge" src="/img/supporter.svg" alt="${esc(ctx.cfg.SITE_NAME)} supporter" title="${esc(ctx.cfg.SITE_NAME)} supporter">` : ''}`;
+const EMPTY_PAD = '<p>The pad is clean. Make the first mess.</p>';
+const PADS_COUNT_MIN = 50; // below this "N pads in use" reads as an empty site
 const siteList = (ctx, rows) => rows.length
   ? `<ul class="pups">${rows.map((r) => `<li><a href="${esc(ctx.cfg.siteUrl(r.username))}"${r.tagline ? ` title="${esc(r.tagline)}"` : ''}>${nameTag(ctx, r.username)}</a></li>`).join('')}</ul>`
-  : `<p>The pad is clean. Make the first mess.</p>`;
+  : EMPTY_PAD;
 
 const shotImg = (ctx, r, link, part = '') => (r.shot
   ? `<a${part} href="${esc(link)}"><img class="shot" src="/shots/${esc(r.username)}.jpg?v=${r.shot_at || 0}" alt="Screenshot of ${esc(r.username)}" loading="lazy" width="512" height="384"></a>`
@@ -71,25 +73,25 @@ const cards = (ctx, rows, parts = false) => {
 <div><a${p('name')} href="${esc(ctx.cfg.siteUrl(r.username))}"><b>${nameTag(ctx, r.username)}</b></a> <a href="/site/${esc(r.username)}" class="t">[profile]</a></div>
 ${r.tagline || parts ? `<div${p('tagline')} class="t">${esc(r.tagline || '')}</div>` : ''}${r.tags || parts ? `<div${p('tags')} class="t">${r.tags ? tagLinks(r.tags) : ''}</div>` : ''}
 <div${p('stats')} class="t">updated ${ago(r.updated_at)} | ${r.followers} follower${r.followers === 1 ? '' : 's'} | ${r.hits} hits</div>${parts ? '</div>' : ''}</li>`).join('')}</ul>`
-    : `<p>The pad is clean. Make the first mess.</p>`;
+    : EMPTY_PAD;
 };
 
 const ATOM_LINK = (title, href) => `<link rel="alternate" type="application/atom+xml" title="${esc(title)}" href="${esc(href)}">`;
 const home = (ctx, { sotw, picks, recent, newest, total, supporters = 0 }) => layout(ctx, 'Home', `
-<section class="box split"><div><h2>Your own pad on the web</h2>
+<section class="box split"><div><h2>A free homepage, old-web style</h2>
 <p class="lead">Sign up and you get <code>yourname.${esc(ctx.cfg.BASE_HOST)}</code>, ${ctx.cfg.QUOTA_MB} MB of space, a code editor with live preview, a hit counter and a guestbook. No templates, no algorithm. Write your own HTML, and do not worry about making a mess. That is what the pad is for.</p>
-<div class="cta"><a class="btn big" href="/signup">Claim your pad</a><a href="/random">or fetch a random pad first</a></div>
+<div class="cta"><a class="btn big" href="/signup">Get a free pad</a><a href="/random">or fetch a random pad first</a></div>
 <ul class="stamps"><li class="stamp">${ctx.cfg.QUOTA_MB} MB free</li><li class="stamp">Live preview editor</li><li class="stamp">Hit counter</li><li class="stamp">Guestbook</li><li class="stamp">No algorithm</li></ul>
-<p class="note">${total} pad${total === 1 ? '' : 's'} in use so far${supporters ? `, kept running by ${supporters} supporter${supporters === 1 ? '' : 's'} (<a href="${ctx.user ? '/dashboard/support' : '/support'}">chip in</a>)` : ''}</p></div>
+${total >= PADS_COUNT_MIN ? `<p class="note">${total} pad${total === 1 ? '' : 's'} in use so far${supporters ? `, kept running by ${supporters} supporter${supporters === 1 ? '' : 's'} (<a href="${ctx.user ? '/dashboard/support' : '/support'}">chip in</a>)` : ''}</p>` : ''}</div>
 <img class="wave" src="/img/pup-hero-180.webp" srcset="/img/pup-hero-180.webp 180w, /img/pup-hero-360.webp 360w" sizes="180px" alt="Cartoon puppy waving from a puppy pad" width="180" height="143"></section>
 ${sotw ? `<section class="box"><h2>Site of the week</h2><div class="sotw">${shotImg(ctx, sotw, ctx.cfg.siteUrl(sotw.username))}<div>
 <h3><a href="${esc(ctx.cfg.siteUrl(sotw.username))}">${nameTag(ctx, sotw.username)}</a> <a href="/site/${esc(sotw.username)}" class="t">[profile]</a></h3>
 ${sotw.tagline ? `<p>${esc(sotw.tagline)}</p>` : ''}${sotw.tags ? `<p class="t">${tagLinks(sotw.tags)}</p>` : ''}
 <p class="note">${sotw.followers} follower${sotw.followers === 1 ? '' : 's'} | ${sotw.hits} hits</p></div></div></section>` : ''}
 ${picks.length ? `<section class="box split"><div><h2>Staff picks</h2>${cards(ctx, picks)}</div><img src="/img/pup-coder-180.webp" srcset="/img/pup-coder-180.webp 180w, /img/pup-coder-360.webp 360w" sizes="180px" alt="Cartoon puppy typing code on a retro computer" width="180" height="120" loading="lazy"></section>` : ''}
-<section class="box split"><div><h2>Fresh accidents <small>(recently updated)</small></h2>${cards(ctx, recent)}<p class="mt"><a href="/browse">See them all in the dog park &gt;&gt;</a></p></div>
+<section class="box split"><div><h2>Fresh accidents <small>(recently updated)</small></h2>${recent.length ? `${cards(ctx, recent)}<p class="mt"><a href="/browse">See them all in the dog park &gt;&gt;</a></p>` : EMPTY_PAD}</div>
 <img src="/img/pup-accident-180.webp" srcset="/img/pup-accident-180.webp 180w, /img/pup-accident-360.webp 360w" sizes="180px" alt="Cartoon puppy looking sheepish next to a puddle on its pad" width="180" height="116" loading="lazy"></section>
-<section class="box split"><div><h2>New puppies <small>(just joined)</small></h2>${siteList(ctx, newest)}</div>
+<section class="box split"><div><h2>New puppies <small>(just joined)</small></h2>${newest.length ? siteList(ctx, newest) : ''}</div>
 <img src="/img/pup-guestbook-180.webp" srcset="/img/pup-guestbook-180.webp 180w, /img/pup-guestbook-360.webp 360w" sizes="180px" alt="Cartoon puppy with a pencil next to an open guestbook" width="180" height="114" loading="lazy"></section>`, {
   fullTitle: `${ctx.cfg.SITE_NAME} \u2014 Free Homepages | Make Your Own Website, Old-Web Style`,
   description: `${ctx.cfg.SITE_NAME} is a free homepage host. Get yourname.${ctx.cfg.BASE_HOST}, ${ctx.cfg.QUOTA_MB} MB, a built-in editor, guestbook and hit counter. No templates, no algorithm \u2014 write your own HTML. Accidents welcome.`,
@@ -281,7 +283,7 @@ ${starters.LIST.map((s) => `<label><input type="radio" name="starter" value="${s
 <div class="hp" aria-hidden="true"><label for="website">Leave this empty</label><input type="text" id="website" name="website" tabindex="-1" autocomplete="off"></div>
 <label class="check"><input type="checkbox" name="agree" value="1"${v.agree ? ' checked' : ''} required${fieldAttrs('agree')}> I am 13 or older and have read the <a href="/rules" target="_blank">rules</a> and <a href="/privacy" target="_blank">privacy notice</a></label>
 ${c.TURNSTILE_SITE_KEY ? `<div class="cf-turnstile" data-sitekey="${esc(c.TURNSTILE_SITE_KEY)}"></div>` : ''}
-<button class="big">Roll out my pad</button></section>
+<button class="big">Get a free pad</button></section>
 </form>`, { noindex: true, description: `Claim a free ${c.SITE_NAME} homepage: your own subdomain, ${c.QUOTA_MB} MB, a code editor with live preview, a guestbook and a hit counter.`, path: '/signup', ...(c.TURNSTILE_SITE_KEY ? { head: '<script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>' } : {}) });
 };
 
