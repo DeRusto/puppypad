@@ -1,6 +1,8 @@
 /* look: a puppy pad. blue plastic backing with paw prints, white quilted boxes, and one yellow accent for the accidents */
+@font-face{font-family:"Comic Neue";font-weight:400;font-style:normal;font-display:swap;src:url(/fonts/comic-neue-regular.woff2) format("woff2")}
+@font-face{font-family:"Comic Neue";font-weight:700;font-style:normal;font-display:swap;src:url(/fonts/comic-neue-bold.woff2) format("woff2")}
 :root{color-scheme:light;--back:#4aa9e6;--pad:#fdfeff;--ink:#14264f;--blue:#0b4f9e;--edge:#2f8fd0;--pee:#ffe14d;--soft:#4a5d85;--link:#0a3fc4;--visited:#7a2ea0;--quilt:#d6eafa;
---display:"Comic Sans MS","Comic Neue","Chalkboard SE",cursive;--body:Verdana,Geneva,"DejaVu Sans",sans-serif}
+--display:"Comic Sans MS","Comic Neue","Chalkboard SE",Verdana,Geneva,"DejaVu Sans",sans-serif;--body:Verdana,Geneva,"DejaVu Sans",sans-serif}
 *{box-sizing:border-box}
 body{margin:0;padding:16px;background:var(--back) url("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='120'%20height='120'%3E%3Cg%20fill='%23fff'%20fill-opacity='.2'%3E%3Cellipse%20cx='30'%20cy='40'%20rx='11'%20ry='9'/%3E%3Ccircle%20cx='14'%20cy='26'%20r='5'/%3E%3Ccircle%20cx='24'%20cy='17'%20r='5'/%3E%3Ccircle%20cx='36'%20cy='17'%20r='5'/%3E%3Ccircle%20cx='46'%20cy='26'%20r='5'/%3E%3Cg%20transform='translate%2860%2062%29%20rotate%2820%2030%2030%29'%3E%3Cellipse%20cx='30'%20cy='40'%20rx='11'%20ry='9'/%3E%3Ccircle%20cx='14'%20cy='26'%20r='5'/%3E%3Ccircle%20cx='24'%20cy='17'%20r='5'/%3E%3Ccircle%20cx='36'%20cy='17'%20r='5'/%3E%3Ccircle%20cx='46'%20cy='26'%20r='5'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");color:var(--ink);font:15px/1.6 var(--body)}
 a{color:var(--link)}a:visited{color:var(--visited)}a:hover{background:var(--pee);color:var(--ink)}
