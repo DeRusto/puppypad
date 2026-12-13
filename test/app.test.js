@@ -833,6 +833,7 @@ test('admin actions land in the moderation log', async () => {
   // the moderator hides and lifts again while the member shows it: the plain case says back in the listings
   assert.match((await post('/admin/hide', { site: 'logged', action: 'hide', reason: 'gray-area game embed' })).text, /hidden from browsing/);
   assert.match((await post('/admin/hide', { site: 'logged', action: 'unhide' })).text, /logged is back in the listings\./);
+
   assert.match((await req('get', '/browse')).text, /logged/);
   assert.equal((await req('get', '/', 'logged.pad.test')).headers['x-robots-tag'], undefined);
   await post('/admin/ban', { site: 'logged', action: 'delete', reason: 'repeat spam' });
@@ -1498,6 +1499,13 @@ test('unhide notices say back in the listings only when the Site is listed', asy
   assert.match(await toggle('0'), /Your site is no longer hidden by you\. It joins the listings once it has an edit/);
   assert.doesNotMatch(await toggle('1'), /back in the listings/);
   assert.match(await toggle('0'), /no longer hidden by you/);
+  assert.match((await post(boss, '/admin/hide', { site: 'notyet', action: 'hide', reason: 'gray-area game embed' })).text, /notyet is hidden from browsing/);
+  assert.match(await toggle('1'), /Your site is hidden from browsing\./);
+  const both = (await req('get', '/admin?q=notyet').set('Cookie', boss.cookie)).text.split('<tr>').find((r) => r.includes('>notyet</a>'));
+  assert.match(both, /admin-hidden/);
+  assert.match(both, /hidden by member/);
+  assert.match((await post(boss, '/admin/hide', { site: 'notyet', action: 'unhide' })).text, /notyet is no longer hidden by a moderator, but the member still has it hidden/);
+  assert.match(await toggle('0'), /Your site is back in the listings\.|no longer hidden by you/);
   assert.match((await post(boss, '/admin/hide', { site: 'notyet', action: 'hide', reason: 'gray-area game embed' })).text, /notyet is hidden from browsing/);
   const lifted = (await post(boss, '/admin/hide', { site: 'notyet', action: 'unhide' })).text;
   assert.match(lifted, /notyet is no longer hidden by a moderator\./);
