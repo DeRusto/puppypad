@@ -1068,11 +1068,11 @@ ${log.map((l) => `<tr><td>${ago(l.created_at)}</td><td>${esc(l.admin)}</td><td>$
 <section class="box" id="act"><h2>Act on a site</h2>
 ${site ? `<p>Acting on <b>${esc(site)}</b>: <a href="${esc(ctx.cfg.siteUrl(site))}" target="_blank">site</a> | <a href="/site/${esc(site)}">profile</a> | <a href="/admin?q=${encodeURIComponent(site)}">find member</a></p>` : '<p class="note">Type a site name, or press "act" on a report or member to fill it in.</p>'}
 <form class="stack" method="post" action="/admin/ban">${safeSubmit}${csrfField(ctx)}${siteField('bsite')}
-<label for="breason">Reason shown to the member</label><input type="text" id="breason" name="reason" maxlength="200">
-<div class="acts"><button name="action" value="ban" class="danger">Take down</button><button name="action" value="unban">Restore</button>${domains ? '<button name="action" value="detach">Detach domain</button>' : ''}</div>
+<label for="breason">Reason shown to the member</label><input type="text" id="breason" name="reason" maxlength="200" required>
+<div class="acts"><button name="action" value="ban" class="danger">Take down</button><button name="action" value="unban" formnovalidate>Restore</button>${domains ? '<button name="action" value="detach">Detach domain</button>' : ''}</div>
 <details><summary>Delete for good</summary><p class="note">Removes the account and every file. This cannot be undone.</p>
 <label for="bconfirmation">Type the site name to confirm deletion</label><input type="text" id="bconfirmation" name="confirmation" autocomplete="off">
-<div class="acts mt"><button name="action" value="delete" class="danger">Delete account and files</button></div></details></form>
+<div class="acts mt"><button name="action" value="delete" class="danger" formnovalidate>Delete account and files</button></div></details></form>
 <details class="mt"><summary>Hide from browsing</summary>
 <p class="note">The site stays reachable by address and profile, but leaves the dog park, feeds and the webring, and asks search engines not to index it. The member cannot undo a moderator hide.</p>
 <form class="stack" method="post" action="/admin/hide">${csrfField(ctx)}${siteField('hsite')}
