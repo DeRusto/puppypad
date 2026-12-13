@@ -54,3 +54,9 @@ test('pages on member subdomains declare Comic Neue from the main site and never
   assert.match(res.text, /@font-face\{[^}]*url\(http:\/\/pad\.test\/fonts\/comic-neue-bold\.woff2\)/);
   assert.doesNotMatch(res.text, /cursive/);
 });
+
+test('member-subdomain pages declare both Comic Neue weights, since body text there is regular', async () => {
+  const res = await request(app).get('/').set('Host', 'nobody.pad.test').set('X-Forwarded-For', '10.9.0.4');
+  assert.match(res.text, /@font-face\{[^}]*font-weight:400[^}]*comic-neue-regular\.woff2/);
+  assert.match(res.text, /@font-face\{[^}]*font-weight:700[^}]*comic-neue-bold\.woff2/);
+});
