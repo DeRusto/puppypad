@@ -101,6 +101,38 @@ test('installer: a first install refuses a folder that holds other files', () =>
   assert.equal(s.read('README.md'), 'mine');
 });
 
+test('backup: SITES_SEPARATE_MOUNT=1 leaves data/sites out and keeps the earlier local site backup; unset copies it', () => {
+  const s = sandbox();
+  s.release('v0.0.1');
+  assert.equal(s.fresh('v0.0.1').status, 0);
+  s.data();
+  fs.mkdirSync(path.join(s.root, 'data/history/1.git'), { recursive: true });
+  fs.mkdirSync(path.join(s.root, 'data/sites/pup'), { recursive: true });
+  fs.writeFileSync(path.join(s.root, 'data/sites/pup/index.html'), 'mounted bucket');
+  fs.writeFileSync(path.join(s.root, 'data/shots/pup.jpg'), 'shot');
+  // single disk: the sites come along, as always
+  let b = s.run('scripts/backup.sh', []);
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.equal(s.read('backups/latest/sites/pup/index.html'), 'mounted bucket');
+  // separate mount, flag from the environment: not copied, earlier copy kept, everything else still current
+  fs.writeFileSync(path.join(s.root, 'data/sites/pup/index.html'), 'changed');
+  fs.writeFileSync(path.join(s.root, 'data/shots/pup.jpg'), 'shot2');
+  b = s.run('scripts/backup.sh', [], { SITES_SEPARATE_MOUNT: '1' });
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.match(b.stdout, /separate mount/);
+  assert.equal(s.read('backups/latest/sites/pup/index.html'), 'mounted bucket');
+  assert.equal(s.read('backups/latest/shots/pup.jpg'), 'shot2');
+  assert.ok(fs.existsSync(path.join(s.root, 'backups/latest/backup.db')));
+  assert.ok(fs.existsSync(path.join(s.root, 'backups/latest/history/1.git')));
+  // a fresh backup with the flag in .env (cron has no environment): sites never appear
+  fs.rmSync(path.join(s.root, 'backups/latest'), { recursive: true });
+  fs.appendFileSync(path.join(s.root, '.env'), 'SITES_SEPARATE_MOUNT=1\n');
+  b = s.run('scripts/backup.sh', []);
+  assert.equal(b.status, 0, b.stdout + b.stderr);
+  assert.ok(!fs.existsSync(path.join(s.root, 'backups/latest/sites')));
+  assert.equal(s.read('backups/latest/shots/pup.jpg'), 'shot2');
+});
+
 test('installer: an upgrade that does not come up puts every file and .env value back; backups ride through', () => {
   const s = sandbox();
   s.release('v0.0.1');

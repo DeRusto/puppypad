@@ -772,6 +772,11 @@ test('/healthz checks the database and fails under 5% free disk', async () => {
   const realStatfs = fs.statfsSync;
   const disk = (bavail) => { fs.statfsSync = () => ({ bavail, blocks: 1000 }); };
   try {
+    // it reads the data folder's disk, not the sites folder's (which may be a mount reporting unlimited space)
+    const asked = [];
+    fs.statfsSync = (p) => { asked.push(p); return { bavail: 50, blocks: 1000 }; };
+    await req('get', '/healthz');
+    assert.deepEqual(asked, [process.env.DATA_DIR]);
     disk(50); // exactly 5% free
     let res = await req('get', '/healthz');
     assert.equal(res.status, 200);

@@ -18,9 +18,12 @@ exec 7>.upgrade/backup.lock
 lock_wait=${BACKUP_LOCK_WAIT:-3600}
 case "$lock_wait" in *[!0-9]*|'') lock_wait=3600 ;; esac # a typo would make flock fail, which reads as another backup running
 flock -w "$lock_wait" 7 || { echo "another backup is still running after ${lock_wait}s; no backup was taken" >&2; exit 1; }
-# cron doesn't load .env, so read BACKUP_REMOTE from it unless it was set by the caller
+# cron doesn't load .env, so read BACKUP_REMOTE and SITES_SEPARATE_MOUNT from it unless set by the caller
 if [ -z "${BACKUP_REMOTE:-}" ] && [ -f .env ]; then
   BACKUP_REMOTE=$(sed -n 's/^BACKUP_REMOTE=//p' .env | tail -n 1 | tr -d "\"'\r")
+fi
+if [ -z "${SITES_SEPARATE_MOUNT:-}" ] && [ -f .env ]; then
+  SITES_SEPARATE_MOUNT=$(sed -n 's/^SITES_SEPARATE_MOUNT=//p' .env | tail -n 1 | tr -d "\"'\r")
 fi
 stamp=$(date -u +%Y%m%d-%H%M)
 mkdir -p backups/latest
@@ -30,7 +33,16 @@ mkdir -p backups/latest
 docker compose run --rm -T --no-deps app node -e "require('better-sqlite3')('/data/puppypad.db').backup('/data/backup.db').then(() => console.log('database copied'))"
 
 # rsync exits 24 when a file vanished while it ran (a member deleting one): the copy is still whole. Other errors are real.
-src="data/backup.db data/sites data/shots"
+# SITES_SEPARATE_MOUNT=1: data/sites is a separate mount with its own backup (e.g. object storage behind JuiceFS), so
+# it is left out; rsyncing it would copy the whole mount onto this disk. Any backups/latest/sites from before stays as
+# it is (rsync --delete only touches what it copies), so remove it by hand once the mount's own backup is proven.
+# TODO(#177): back up the mount's metadata here (e.g. `juicefs dump`) before the rsync; it is not part of this script yet.
+if [ "${SITES_SEPARATE_MOUNT:-}" = 1 ]; then
+  src="data/backup.db data/shots"
+  echo "data/sites is a separate mount (SITES_SEPARATE_MOUNT=1): not copied"
+else
+  src="data/backup.db data/sites data/shots"
+fi
 [ -d data/history ] && src="$src data/history" # made by the app once it runs a release with file history
 # shellcheck disable=SC2086 # the paths have no spaces
 rsync -a --delete $src backups/latest/ || [ $? -eq 24 ]
