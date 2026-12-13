@@ -1035,6 +1035,8 @@ ${u.log ? `<details><summary>Output of the last run</summary><pre class="scroll"
 const admin = (ctx, m, { q, site, reports, users, signups, stats, log, upgrade, sotw, picks, domains }) => {
   const act = (name) => `<a href="/admin?site=${encodeURIComponent(name)}${q ? `&amp;q=${encodeURIComponent(q)}` : ''}#act">act</a>`;
   const siteField = (id) => `<label for="${id}">Site name</label><input type="text" id="${id}" name="site" value="${esc(site)}" required>`;
+  // Enter in a field submits this first button. The server leaves the form as it is.
+  const safeSubmit = '<span hidden><button type="submit" name="action" value=""></button></span>';
   const count = (k, v) => `<div class="meter"><div class="k">${k}</div><div class="v">${v}</div></div>`;
   return layout(ctx, 'Admin', `
 <section class="box"><h2>Admin</h2>${msg(m)}
@@ -1059,10 +1061,12 @@ ${log.map((l) => `<tr><td>${ago(l.created_at)}</td><td>${esc(l.admin)}</td><td>$
 
 <section class="box" id="act"><h2>Act on a site</h2>
 ${site ? `<p>Acting on <b>${esc(site)}</b>: <a href="${esc(ctx.cfg.siteUrl(site))}" target="_blank">site</a> | <a href="/site/${esc(site)}">profile</a> | <a href="/admin?q=${encodeURIComponent(site)}">find member</a></p>` : '<p class="note">Type a site name, or press "act" on a report or member to fill it in.</p>'}
-<form class="stack" method="post" action="/admin/ban">${csrfField(ctx)}${siteField('bsite')}
+<form class="stack" method="post" action="/admin/ban">${safeSubmit}${csrfField(ctx)}${siteField('bsite')}
 <label for="breason">Reason shown to the member</label><input type="text" id="breason" name="reason" maxlength="200">
 <div class="acts"><button name="action" value="ban" class="danger">Take down</button><button name="action" value="unban">Restore</button>${domains ? '<button name="action" value="detach">Detach domain</button>' : ''}</div>
-<details><summary>Delete for good</summary><p class="note">Removes the account and every file. This cannot be undone.</p><button name="action" value="delete" class="danger">Delete account and files</button></details></form>
+<details><summary>Delete for good</summary><p class="note">Removes the account and every file. This cannot be undone.</p>
+<label for="bconfirmation">Type the site name to confirm deletion</label><input type="text" id="bconfirmation" name="confirmation" autocomplete="off">
+<div class="acts mt"><button name="action" value="delete" class="danger">Delete account and files</button></div></details></form>
 <details class="mt"><summary>Hide from browsing</summary>
 <p class="note">The site stays reachable by address and profile, but leaves the dog park, feeds and the webring, and asks search engines not to index it. The member cannot undo a moderator hide.</p>
 <form class="stack" method="post" action="/admin/hide">${csrfField(ctx)}${siteField('hsite')}
@@ -1077,7 +1081,7 @@ ${site ? `<p>Acting on <b>${esc(site)}</b>: <a href="${esc(ctx.cfg.siteUrl(site)
 <details><summary>Staff picks and site of the week</summary>
 <p>Site of the week: ${sotw ? `<a href="/site/${esc(sotw.username)}">${esc(sotw.username)}</a>` : 'none'}. Staff picks: ${picks.map((p) => `<a href="/site/${esc(p.username)}">${esc(p.username)}</a>`).join(', ') || 'none'}.
 The home page shows them while they are listed (not hidden, and past the new-site wait).</p>
-<form class="stack" method="post" action="/admin/feature">${csrfField(ctx)}<label for="fsite">Site name</label><input type="text" id="fsite" name="site" value="${esc(site)}">
+<form class="stack" method="post" action="/admin/feature">${safeSubmit}${csrfField(ctx)}<label for="fsite">Site name</label><input type="text" id="fsite" name="site" value="${esc(site)}">
 <div class="acts"><button name="action" value="sotw">Make site of the week</button><button name="action" value="pick">Add to staff picks</button><button name="action" value="unpick">Remove from staff picks</button><button name="action" value="unsotw">Clear site of the week</button></div></form></details></section>
 
 <section class="box"><h2>Signups per day</h2><div class="scroll"><table><tr><th>Day (UTC)</th><th>Signups</th></tr>

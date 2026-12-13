@@ -801,7 +801,23 @@ test('admin actions land in the moderation log', async () => {
   const rid = db.prepare("SELECT id FROM reports WHERE site = 'logged'").get().id;
   const post = (url, body) => req('post', url).set('Cookie', cookie).type('form').send({ _csrf: csrf, ...body });
   await post('/admin/report-close', { id: rid });
+  for (const reason of [undefined, '', ' \t ', [' ', ' ']]) {
+    const refused = await post('/admin/ban', { site: 'logged', action: 'ban', reason });
+    assert.match(refused.text, /Give a reason/, `takedown reason: ${JSON.stringify(reason)}`);
+    assert.equal((await req('get', '/', 'logged.pad.test')).status, 200);
+    assert.equal((await req('get', '/dashboard').set('Cookie', logged.cookie)).status, 200);
+  }
   await post('/admin/ban', { site: 'logged', action: 'ban', reason: 'spam pages' });
+  // Taking the Site down ended the member's session. Sign back in to check their notice.
+  const back = await req('post', '/login').type('form').send({ username: 'logged', password: 'longpassword1' });
+  logged.cookie = back.headers['set-cookie'][0].split(';')[0];
+  const dash = await req('get', '/dashboard').set('Cookie', logged.cookie);
+  assert.match(dash.text, /This site was taken down by a moderator: spam pages/);
+  logged.csrf = dash.text.match(/name="_csrf" value="([^"]+)"/)[1];
+  for (const action of [undefined, '', 'unknown', ['delete', 'unban']]) {
+    await post('/admin/ban', { site: 'logged', action });
+    assert.equal((await req('get', '/', 'logged.pad.test')).status, 410, `restore action: ${JSON.stringify(action)}`);
+  }
   await post('/admin/ban', { site: 'logged', action: 'unban' });
   // a moderator hide: off listings and noindex, reachable by address, and the member's own toggle cannot undo it
   assert.match((await req('get', '/browse')).text, /logged/);
@@ -812,10 +828,6 @@ test('admin actions land in the moderation log', async () => {
   const pad = await req('get', '/', 'logged.pad.test');
   assert.equal(pad.status, 200);
   assert.equal(pad.headers['x-robots-tag'], 'noindex');
-  // the take-down above ended logged's sessions, so sign back in as them
-  const back = await req('post', '/login').type('form').send({ username: 'logged', password: 'longpassword1' });
-  logged.cookie = back.headers['set-cookie'][0].split(';')[0];
-  logged.csrf = (await req('get', '/dashboard').set('Cookie', logged.cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
   // the member's toggle never lifts a moderator hide, and the reply says the hide still holds
   const memberToggle = async (hidden) => decodeURIComponent((await req('post', '/dashboard/hidden').set('Cookie', logged.cookie).type('form').send({ _csrf: logged.csrf, hidden })).headers.location);
   assert.match(await memberToggle('0'), /Your site is still hidden from browsing by a moderator\./);
@@ -836,7 +848,21 @@ test('admin actions land in the moderation log', async () => {
 
   assert.match((await req('get', '/browse')).text, /logged/);
   assert.equal((await req('get', '/', 'logged.pad.test')).headers['x-robots-tag'], undefined);
-  await post('/admin/ban', { site: 'logged', action: 'delete', reason: 'repeat spam' });
+  db.prepare("UPDATE users SET stripe_customer_id = 'cus_logged' WHERE username = 'logged'").run();
+  const file = path.join(require('../src/sitefiles').siteDir('logged'), 'index.html');
+  const stripeBefore = stripeCalls.length;
+  const deletion = { site: 'logged', action: 'delete', reason: 'repeat spam' };
+  for (const confirmation of [undefined, 'another-site']) {
+    const refused = await post('/admin/ban', { ...deletion, confirmation });
+    assert.match(refused.text, /Type the site name/, `delete confirmation: ${JSON.stringify(confirmation)}`);
+    assert.equal(stripeCalls.length, stripeBefore);
+    assert.equal((await req('get', '/', 'logged.pad.test')).status, 200);
+    assert.ok(fs.existsSync(file));
+  }
+  assert.match((await post('/admin/ban', { ...deletion, confirmation: ' LOGGED ' })).text, /Deleted logged and all its files/);
+  assert.equal((await req('get', '/', 'logged.pad.test')).status, 404);
+  assert.ok(!fs.existsSync(file));
+  assert.ok(stripeCalls.slice(stripeBefore).some((call) => call.customer === 'cus_logged'));
   const rows = db.prepare("SELECT admin, action, detail FROM admin_log WHERE site = 'logged' ORDER BY id").all();
   assert.deepEqual(rows.map((r) => [r.admin, r.action]), [['boss', 'close report'], ['boss', 'take down'], ['boss', 'restore'], ['boss', 'hide'], ['boss', 'unhide'], ['boss', 'hide'], ['boss', 'unhide'], ['boss', 'delete']]);
   assert.equal(rows[0].detail, 'Spam: buy pills');
@@ -2014,6 +2040,9 @@ test('staff picks and the site of the week are set from /admin and shown on the 
   makeListed('picked', 'weekly');
   await post(boss, '/admin/feature', { site: 'picked', action: 'pick' });
   await post(boss, '/admin/feature', { site: 'weekly', action: 'sotw' });
+  for (const action of [undefined, '', 'constructor', ['sotw', 'unpick']]) {
+    assert.equal((await post(boss, '/admin/feature', { site: 'picked', action })).status, 204);
+  }
   let home = (await req('get', '/')).text;
   assert.match(home, /Site of the week<\/h2><div class="sotw">[^]*?weekly/);
   assert.match(home, /Staff picks<\/h2><ul class="grid"><li class="card">[^]*?picked/);

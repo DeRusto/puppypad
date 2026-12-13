@@ -1519,13 +1519,14 @@ main.post('/admin/upgrade', auth, adminOnly, (req, res) => {
 });
 // staff picks and the one site of the week, shown on the home page while the site is listed
 main.post('/admin/feature', auth, adminOnly, (req, res) => {
-  const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());
   const action = req.body.action;
+  if (!['pick', 'unpick', 'sotw', 'unsotw'].includes(action)) return res.sendStatus(204);
   if (action === 'unsotw') {
     const was = db.prepare('SELECT username FROM users WHERE sotw_at > 0').get();
     if (was) db.transaction(() => { db.prepare('UPDATE users SET sotw_at = 0').run(); adminLog(req, 'clear site of the week', was.username); })();
     return showAdmin(req, res, { ok: 'No site of the week now.' });
   }
+  const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());
   // a pick can be removed from a site that was taken down since, so it doesn't come back with a restore
   if (!target || (action !== 'unpick' && (!target.verified || target.banned))) return showAdmin(req, res, { err: 'No live site with that name.' });
   const set = {
@@ -1533,7 +1534,6 @@ main.post('/admin/feature', auth, adminOnly, (req, res) => {
     unpick: ['remove staff pick', 'UPDATE users SET staff_pick = 0 WHERE id = @id', `${target.username} is no longer a staff pick.`],
     sotw: ['site of the week', 'UPDATE users SET sotw_at = CASE WHEN id = @id THEN @t ELSE 0 END', `${target.username} is the site of the week.`],
   }[action];
-  if (!set) return res.redirect('/admin');
   db.transaction(() => { db.prepare(set[1]).run({ id: target.id, t: now() }); adminLog(req, set[0], target.username); })();
   showAdmin(req, res, { ok: set[2] });
 });
@@ -1592,10 +1592,11 @@ main.post('/admin/hide', auth, adminOnly, (req, res) => {
   showAdmin(req, res, { ok: adminHideNotice(db.prepare('SELECT * FROM users WHERE id = ?').get(target.id), hide) });
 });
 main.post('/admin/ban', auth, adminOnly, async (req, res) => {
+  const action = req.body.action;
+  if (!['ban', 'unban', 'detach', 'delete'].includes(action)) return res.sendStatus(204);
   const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());
   if (!target) return showAdmin(req, res, { err: 'No site with that name.' });
-  const action = req.body.action;
-  const reason = String(req.body.reason || '').slice(0, 200);
+  const reason = typeof req.body.reason === 'string' ? req.body.reason.slice(0, 200) : '';
   if (action === 'detach') {
     if (!reason.trim()) return showAdmin(req, res, { err: 'Give a reason; the member sees it.' });
     const c = domains.claimOf(target);
@@ -1605,6 +1606,10 @@ main.post('/admin/ban', auth, adminOnly, async (req, res) => {
   }
   if (isAdmin(target)) return showAdmin(req, res, { err: 'That is an admin account.' });
   if (action === 'delete') {
+    const { confirmation } = req.body;
+    if (typeof confirmation !== 'string' || confirmation.trim().toLowerCase() !== target.username) {
+      return showAdmin(req, res, { err: `Type the site name (${target.username}) to confirm deletion.` });
+    }
     if (billing && !(await billing.cancel(target))) return showAdmin(req, res, { err: `Stripe could not be reached to cancel ${target.username}'s supporter payments, so nothing was deleted.` });
     // the rows and the log entry commit together; the files go only after both have
     logins.remove(target, { inTransaction: (u) => adminLog(req, 'delete', u.username, reason) });
@@ -1614,6 +1619,7 @@ main.post('/admin/ban', auth, adminOnly, async (req, res) => {
   // either take-down ends every session of the login.
   // A detached domain goes on no blocklist: a repeat offender gets their site taken down instead
   if (action === 'ban') {
+    if (!reason.trim()) return showAdmin(req, res, { err: 'Give a reason; the member sees it.' });
     logins.takeDown(target, reason, { inTransaction: () => { adminLog(req, 'take down', target.username, reason); sessions.endSessions(target); } });
     return showAdmin(req, res, { ok: `${target.username} is offline.` });
   }
