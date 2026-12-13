@@ -1,6 +1,7 @@
 // Supporter billing: the supporter tier's rules and every Stripe-driven change to a login's supporter state.
 // It takes the Stripe client to use, shaped like the Stripe SDK: the real one in production, an in-memory one in tests
 // (test/fake-stripe.js). Routes keep sign-in, the form token, whether the tier is on, and the pages and status codes.
+const crypto = require('crypto');
 const { db } = require('./db');
 const { keyedQueue } = require('./util');
 const { configuredPlans } = require('./support-plans');
@@ -114,6 +115,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
       mode: 'subscription',
       line_items: [{ price, quantity: 1 }],
       client_reference_id: String(login.id),
+      metadata: { login_nonce: nonceOf(login) },
       // flexible billing mode: Stripe's recommended default for predictable proration and invoices
       subscription_data: { metadata: { user_id: String(login.id) }, billing_mode: { type: 'flexible' } },
       customer: login.stripe_customer_id,
@@ -130,6 +132,27 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     return (await stripe.billingPortal.sessions.create({ customer: login.stripe_customer_id, return_url: `${cfg.BASE_URL}/dashboard/support` })).url;
   }
 
+  // users.id is reused after a deletion and Stripe retries events for days, so a session must be proven to belong to this login.
+  // Checkout stamps each session with a nonce derived from the login's id and signup time (keyed with the webhook secret), which
+  // a reused id can never reproduce: no clocks compared. Sessions made before the nonce existed fall back to "made after the
+  // login signed up". A mismatch is logged and ignored (Stripe still gets a 2xx), and a login keeps a customer it already has.
+  const nonceOf = (login) => crypto.createHmac('sha256', webhookSecret).update(`${login.id}:${login.created_at}`).digest('hex').slice(0, 32);
+  function sessionIsFor(login, session) {
+    const stamped = session.metadata?.login_nonce;
+    if (stamped) return stamped === nonceOf(login);
+    return Number(session.created) >= Math.floor(login.created_at / 1000);
+  }
+  function bindCustomer(session) {
+    const id = Number(session.client_reference_id) || 0;
+    const login = db.prepare('SELECT id, created_at FROM users WHERE id = ? AND login_id IS NULL').get(id);
+    if (!login) return;
+    if (!sessionIsFor(login, session)) {
+      console.error(`stripe checkout ${session.id || ''} is not this login's (${id}); customer not bound`);
+      return;
+    }
+    db.prepare("UPDATE users SET stripe_customer_id = ? WHERE id = ? AND login_id IS NULL AND stripe_customer_id = ''").run(String(session.customer), id);
+  }
+
   // A webhook call: throws BadSignature unless Stripe signed this raw body; any other throw means Stripe should retry.
   // Events arrive in two shapes: a classic endpoint embeds the object in the event, while an event destination sends
   // a thin event — no object inside, just its type (prefixed v1.) and a pointer at the object — which constructEvent
@@ -144,9 +167,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     }
     if (event.type === 'checkout.session.completed') {
       const o = event.thin ? (event.id ? await stripe.checkout.sessions.retrieve(event.id) : null) : event.data.object;
-      if (o?.customer) {
-        db.prepare('UPDATE users SET stripe_customer_id = ? WHERE id = ? AND login_id IS NULL').run(String(o.customer), Number(o.client_reference_id) || 0);
-      }
+      if (o?.customer) bindCustomer(o);
     } else if (event.type.startsWith('customer.subscription.')) {
       const id = event.thin ? event.id : event.data.object.id;
       // the payload may be stale (Stripe can deliver or retry events out of order), so apply the subscription as it is now
