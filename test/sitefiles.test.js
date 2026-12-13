@@ -304,6 +304,7 @@ test('brokenLinks: a commented-out <base> changes nothing, and an unterminated c
   files.write(site, 'a.html', '<!-- <base href="/pics/"> --><a href="cat.png">gone</a>');
   files.write(site, 'b.html', '<base href="/pics/"><img src="cat.png"><a href="missing.html">x</a><!-- <a href="never.html">');
   files.write(site, 'c.html', '<a href="missing2.html">x</a><script>var a = "<a href=never2.html>"');
+  files.write(site, 'd.html', '<!-- x --!><a href="missing3.html">x</a><!--><a href="missing4.html">y</a>');
   const broken = (await files.brokenLinks(site)).map((b) => `${b.file} ${b.link}`).sort();
-  assert.deepEqual(broken, ['a.html cat.png', 'b.html missing.html', 'c.html missing2.html']);
+  assert.deepEqual(broken, ['a.html cat.png', 'b.html missing.html', 'c.html missing2.html', 'd.html missing3.html', 'd.html missing4.html']);
 });
