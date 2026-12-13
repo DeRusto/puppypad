@@ -13,7 +13,7 @@ A Site anyone can visit: its login confirmed the email and no moderator has take
 _Avoid_: live, active, published
 
 **Listed**:
-An Online Site shown in the dog park, on the home page, in the sitemap and in the webring. It is listed once it isn't hidden, has been edited at least once, and is past the new-site wait.
+An Online Site shown in the dog park, on the home page, in the sitemap and in the webring. It is listed once neither its member nor a moderator has hidden it, it has been edited at least once, and is past the new-site wait. A moderator hide keeps a Site off every listing whatever its member chooses.
 _Avoid_: visible, public, discoverable
 
 **Taken down**:
