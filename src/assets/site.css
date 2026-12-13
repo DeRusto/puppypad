@@ -24,7 +24,8 @@ nav button.link{font-size:13px;padding:0 8px}
 form.inline{display:inline}
 form.stack{display:flex;flex-direction:column;gap:6px;max-width:460px}
 label{font-size:13px;color:var(--blue)}
-input[type=text],input[type=search],input[type=email],input[type=password],input[type=file],textarea,select{font:15px "Courier New",monospace;background:#fff;color:#000;border:2px inset var(--edge);padding:6px 8px;width:100%;max-width:100%}
+/* At least 16px prevents iOS Safari from zooming when a field receives focus. */
+input:not([type]),input[type=text],input[type=search],input[type=email],input[type=password],input[type=number],input[type=tel],input[type=url],input[type=file],textarea,select{font:16px "Courier New",monospace;background:#fff;color:#000;border:2px inset var(--edge);padding:6px 8px;width:100%;max-width:100%}
 textarea.code{min-height:60vh;white-space:pre;tab-size:2}
 button,.btn{font:700 15px var(--display);background:var(--pee);color:var(--ink);border:3px outset #fff3a8;padding:5px 16px;min-height:36px;cursor:pointer;align-self:flex-start;text-decoration:none;display:inline-block}
 a.btn:visited{color:var(--ink)}.btn.big,button.big{font-size:18px;padding:8px 22px}
