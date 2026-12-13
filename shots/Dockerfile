@@ -1,5 +1,5 @@
 # Version must match playwright-core in package.json
-FROM mcr.microsoft.com/playwright:v1.56.1-noble
+FROM mcr.microsoft.com/playwright:v1.66.0-resolute
 WORKDIR /shots
 COPY package.json ./
 RUN npm install --omit=dev
