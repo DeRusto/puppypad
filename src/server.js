@@ -116,7 +116,7 @@ const q = {
   userById: db.prepare('SELECT * FROM users WHERE id = ?'),
   userByEmail: db.prepare('SELECT * FROM users WHERE email = ?'),
 };
-// uploads and unpacked zips land here first: on disk, not in memory, and on the same volume as the sites so they move in with a rename
+// uploads and unpacked zips land here first: on disk, not in memory, and usually on the same volume as the sites so they move in with a rename (sitefiles copies instead when the sites are on another one)
 const UPLOAD_TMP = path.join(DATA_DIR, 'tmp');
 fs.rmSync(UPLOAD_TMP, { recursive: true, force: true }); // whatever a crash left behind
 fs.mkdirSync(UPLOAD_TMP, { recursive: true });

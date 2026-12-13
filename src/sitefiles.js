@@ -86,7 +86,7 @@ function moveIntoSite(src, full) {
     fs.rmSync(tmp, { force: true });
     throw e;
   }
-  fs.rmSync(src, { force: true });
+  try { fs.rmSync(src, { force: true }); } catch { /* saved; the caller's cleanup retries */ }
 }
 const isFileAt = (full) => fs.existsSync(full) && fs.statSync(full).isFile();
 const isDirAt = (full) => !!full && fs.existsSync(full) && fs.statSync(full).isDirectory();
