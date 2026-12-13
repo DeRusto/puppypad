@@ -81,6 +81,7 @@ test('checkout makes the login one Stripe customer, picks the plan price, and op
   assert.match(cus, /^cus_test/);
   assert.equal(row(site).stripe_customer_id, '');
   const made = stripe.calls.at(-1);
+  assert.match(made.metadata.login_nonce, /^[0-9a-f]{32}$/);
   assert.equal(made.customer, cus);
   assert.equal(made.client_reference_id, String(login.id));
   assert.deepEqual(made.line_items, [{ price: 'price_month', quantity: 1 }]);
@@ -170,6 +171,28 @@ test('receive: a checkout event never replaces the customer a login already has'
   const login = add({ stripe_customer_id: 'cus_first' });
   await event(stripe, 'checkout.session.completed', { created: secs(Date.now()), customer: 'cus_other', client_reference_id: String(login.id) });
   assert.equal(row(login).stripe_customer_id, 'cus_first');
+});
+
+test('receive: a checkout stamped for this login binds despite clock skew; one stamped for a previous owner of the id never does', async () => {
+  const stripe = fakeStripe();
+  const old = add();
+  db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run(Date.now() - 5 * DAY, old.id);
+  await make(stripe).checkout(row(old), 'monthly');
+  const staleNonce = stripe.calls.at(-1).metadata.login_nonce;
+  // deleted, then the id is reused by a login that signed up later
+  db.prepare('DELETE FROM users WHERE id = ?').run(old.id);
+  db.prepare("INSERT INTO users (id, username, email, pw_hash, verified, stripe_customer_id, created_at, updated_at) VALUES (?, 'reused3', 'reused3@x.test', 'h', 1, '', ?, 0)").run(old.id, Date.now() - DAY);
+  const origError = console.error;
+  console.error = () => {};
+  try { await event(stripe, 'checkout.session.completed', { created: secs(Date.now()), metadata: { login_nonce: staleNonce }, customer: 'cus_old', client_reference_id: String(old.id) }); }
+  finally { console.error = origError; }
+  assert.equal(row(old).stripe_customer_id, '');
+  // the new login checks out right after signing up; Stripe's clock is 5 s behind ours
+  await make(stripe).checkout(row(old), 'monthly');
+  const nonce = stripe.calls.at(-1).metadata.login_nonce;
+  db.prepare("UPDATE users SET stripe_customer_id = '' WHERE id = ?").run(old.id);
+  await event(stripe, 'checkout.session.completed', { created: secs(row(old).created_at - 5000), metadata: { login_nonce: nonce }, customer: 'cus_mine', client_reference_id: String(old.id) });
+  assert.equal(row(old).stripe_customer_id, 'cus_mine');
 });
 
 test('receive: each subscription status sets how long the perks last', async () => {
