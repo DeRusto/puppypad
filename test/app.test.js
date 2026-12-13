@@ -812,6 +812,10 @@ test('admin actions land in the moderation log', async () => {
   const pad = await req('get', '/', 'logged.pad.test');
   assert.equal(pad.status, 200);
   assert.equal(pad.headers['x-robots-tag'], 'noindex');
+  // the take-down above ended logged's sessions, so sign back in as them
+  const back = await req('post', '/login').type('form').send({ username: 'logged', password: 'longpassword1' });
+  logged.cookie = back.headers['set-cookie'][0].split(';')[0];
+  logged.csrf = (await req('get', '/dashboard').set('Cookie', logged.cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
   await req('post', '/dashboard/hidden').set('Cookie', logged.cookie).type('form').send({ _csrf: logged.csrf, hidden: '0' });
   assert.doesNotMatch((await req('get', '/browse')).text, /logged/);
   assert.match((await req('get', '/dashboard').set('Cookie', logged.cookie)).text, /A moderator hid your site from browsing: gray-area game embed/);
