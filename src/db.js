@@ -135,7 +135,7 @@ CREATE TABLE IF NOT EXISTS card_notes (
   created_at INTEGER NOT NULL
 );
 -- a Custom domain claim (src/domains.js), one per Site at most. state: pending, verified, live, failing or ended
--- (end_reason expired, lapsed, abandoned, moved or moderator; kept only so the dashboard can say what happened).
+-- (end_reason expired, uncertified, lapsed, abandoned, moved or moderator; kept only so the dashboard can say what happened).
 -- last_error is the latest check's reason, or a moderator's reason; mailed marks the support lapse emails sent;
 -- created_at and failing_since move on while CUSTOM_DOMAINS is off, and grace_shift lengthens a lapse grace, so no clock runs then
 CREATE TABLE IF NOT EXISTS custom_domains (

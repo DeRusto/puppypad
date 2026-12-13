@@ -214,6 +214,19 @@ test('Check now on a live claim shows the result but counts no daily miss; a pas
   assert.equal((await domains.check(s)).state, 'live');
 });
 
+test('a verified claim that never got a certificate ends as uncertified after 7 days', async () => {
+  const s = site();
+  const c = claim(s);
+  point(c);
+  world.https.set(c.host, false);
+  assert.equal((await domains.check(s)).state, 'verified');
+  set(c, { created_at: Date.now() - 8 * DAY });
+  await domains.housekeeping();
+  assert.equal(domains.claimOf(s).state, 'ended');
+  assert.equal(domains.claimOf(s).end_reason, 'uncertified');
+  assert.equal(domains.ask(c.host), false);
+});
+
 test('a pending claim not live after 7 days expires; a failing one ends after 30 days', async () => {
   const s = site();
   const c = claim(s);

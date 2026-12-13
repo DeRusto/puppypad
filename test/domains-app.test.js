@@ -218,6 +218,16 @@ test('the dashboard says what happened to an ended claim', async () => {
   assert.match(page, /<summary>Use your own domain<\/summary>/); // and a new one can be added
 });
 
+test('the dashboard tells an expired pending claim to redo DNS, and an uncertified one to check CAA', async () => {
+  const m = await liveAt('expdog', 'exp.example');
+  db.prepare("UPDATE custom_domains SET state = 'ended', end_reason = 'expired', ended_at = ?").run(Date.now());
+  assert.match(await dash(m), /<b>exp\.example<\/b> was never verified, so we dropped the claim/);
+  db.prepare("UPDATE custom_domains SET end_reason = 'uncertified'").run();
+  const page = await dash(m);
+  assert.match(page, /<b>exp\.example<\/b>.*DNS checked out.*could not get a certificate.*CAA.*try again/s);
+  assert.doesNotMatch(page, /never verified/);
+});
+
 test('a member whose support lapsed still sees why their domain ended', async () => {
   const m = await liveAt('lapsedog', 'lapse.example');
   db.prepare('UPDATE users SET supporter_until = ? WHERE username = ?').run(Date.now() - 31 * 86400000, 'lapsedog');
