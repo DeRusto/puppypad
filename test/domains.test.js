@@ -95,6 +95,61 @@ test('tls-check approves a host only while its claim is verified or live', async
   assert.equal(createDomains({ cfg: { ...cfg, CUSTOM_DOMAINS: false }, logins, sendMail, net }).ask(c.host), false);
 });
 
+// ---------- the verified retry re-checks DNS (#181) ----------
+// a verified claim whose first HTTPS request failed, due for the hourly retry
+async function verifiedAwaitingRetry() {
+  const s = site();
+  const c = claim(s);
+  point(c);
+  world.https.set(c.host, false);
+  assert.equal((await domains.check(s)).state, 'verified');
+  set(c, { checked_at: Date.now() - 2 * 3600e3 });
+  return { s, c };
+}
+
+test('a verified claim whose records were removed does not go live on the hourly retry, even when Caddy has a cached certificate', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  world.addrs.delete(c.host);
+  world.https.set(c.host, true); // the cached certificate satisfies the handshake
+  await domains.housekeeping();
+  const after = domains.claimOf(s);
+  assert.equal(after.state, 'verified');
+  assert.equal(after.live_at, 0);
+  assert.equal(after.last_error, 'TXT record not found');
+  assert.equal(after.txt_ok, 0);
+});
+
+test('Check now on a verified claim whose address moved away stays verified and says where it points', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.addrs.set(c.host, ['198.51.100.20']);
+  world.https.set(c.host, true);
+  const after = await domains.check(s);
+  assert.equal(after.state, 'verified');
+  assert.match(after.last_error, /points at 198\.51\.100\.20$/);
+});
+
+test('a verified claim with good DNS still goes live on the hourly retry', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.https.set(c.host, true);
+  await domains.housekeeping();
+  assert.equal(domains.claimOf(s).state, 'live');
+});
+
+test('a failed BASE_HOST lookup does not stop or mark a verified claim, and it goes live once the lookup works', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.https.set(c.host, true);
+  world.baseLookup = 'throws';
+  try {
+    await domains.housekeeping();
+    const during = domains.claimOf(s);
+    assert.equal(during.state, 'verified');
+    assert.doesNotMatch(during.last_error, /points at|no A or AAAA|TXT/);
+  } finally { world.baseLookup = 'ok'; }
+  await domains.housekeeping();
+  assert.equal(domains.claimOf(s).state, 'live');
+});
+
 test('a pending claim says which record is missing until both are right', async () => {
   const s = site();
   const c = claim(s);
