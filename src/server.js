@@ -142,6 +142,9 @@ const dropTemp = (files) => { for (const f of files) if (f && f.path) fs.rmSync(
 // Online, not hidden and Listed (src/listing.js); the webring takes only Listed Sites that joined it (profiles and addresses work for every Online Site)
 const listing = createListing({ cfg });
 const { ONLINE, listedWhere } = listing;
+// a Site asks search engines not to index it until it is Listed (edited and past the new-site wait):
+// a throwaway SEO page gets no search value while it waits, and a real new member loses nothing they had
+const noindexUnlessListed = (res, site) => { if (!listing.isListed(site)) res.set('X-Robots-Tag', 'noindex'); };
 // Each member keeps the largest QUOTA_MB they have had: raising it in .env grows every site, lowering it only affects new signups
 db.prepare('UPDATE users SET quota_mb = ? WHERE quota_mb < ?').run(cfg.QUOTA_MB, cfg.QUOTA_MB);
 
@@ -240,7 +243,7 @@ site.use((req, res, next) => {
   const live = !req.customHost && (req.method === 'GET' || req.method === 'HEAD') && domains.liveHost(owner.username);
   if (live) return res.set('Cache-Control', 'public, max-age=86400').redirect(301, `https://${live}${req.originalUrl}`);
   req.owner = owner;
-  if (owner.hidden || owner.admin_hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, owner);
   next();
 });
 
@@ -523,7 +526,7 @@ function showProfile(req, res, name, m, status = 200) {
     return res.status(404).send(V.notices.noSuchSite(req.ctx));
   }
   const me = req.ctx.user;
-  if (p.hidden || p.admin_hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, p);
   res.status(status).send(V.profile(req.ctx, m, {
     p: hasShot(p),
     following: social.isFollowing(me, p),
@@ -588,7 +591,7 @@ main.get('/site/:name/update/:id', (req, res) => {
   const p = db.prepare(`SELECT * FROM users WHERE username = ? AND ${ONLINE}`).get(String(req.params.name).toLowerCase());
   const ev = p && db.prepare('SELECT * FROM events WHERE id = ? AND user_id = ?').get(Number(req.params.id) || 0, p.id);
   if (!ev) return res.status(404).send(V.notices.updateGone(req.ctx));
-  if (p.hidden || p.admin_hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, p);
   res.send(V.update(req.ctx, { p, e: social.details([ev], req.ctx.user)[0], comments: social.comments(req.ctx.user, { owner: p, ev }, req.query.page) }));
 });
 // the newest page marks everything read; older pages carry ?since= so they still show what was new on arrival
@@ -624,7 +627,7 @@ main.get('/site/:name/feed.xml', (req, res) => {
     const to = names.renamedTo(String(req.params.name).toLowerCase());
     return to ? res.set('Cache-Control', 'public, max-age=86400').redirect(301, `/site/${to}/feed.xml`) : res.sendStatus(404);
   }
-  if (p.hidden || p.admin_hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, p);
   atom(res, {
     title: `${p.username} on ${cfg.SITE_NAME}`, path: `/site/${p.username}/feed.xml`, link: cfg.siteUrl(p.username) + '/',
     events: db.prepare('SELECT *, ? AS username FROM events WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(p.username, p.id),
@@ -1470,7 +1473,7 @@ const showAdmin = (req, res, m) => {
     site: String(req.query.site || '').trim().slice(0, 100), // fills the site boxes after "act" on a report or member
     reports: { rows: db.prepare(`SELECT * FROM reports WHERE status = 'open' ORDER BY id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`).all(), page, pages },
     log: db.prepare('SELECT * FROM admin_log ORDER BY id DESC LIMIT 100').all(),
-    users: users.map((u) => ({ ...u, until: supporterUntil(u), disk: files.usage(u.username).total, bandwidth: bwToday(u), domain: cfg.CUSTOM_DOMAINS && domains.claimOf(u) })),
+    users: users.map((u) => ({ ...u, until: supporterUntil(u), disk: files.usage(u.username).total, bandwidth: bwToday(u), domain: cfg.CUSTOM_DOMAINS && domains.claimOf(u), sameIp: u.signup_ip ? db.prepare('SELECT COUNT(*) n FROM users WHERE signup_ip = ? AND id != ?').get(u.signup_ip, u.id).n : 0 })),
     // Custom domains by state, and the failing ones with why; null while the flag is off
     domains: cfg.CUSTOM_DOMAINS && domains.summary(),
     signups: db.prepare("SELECT date(created_at / 1000, 'unixepoch') day, COUNT(*) n FROM users WHERE created_at >= unixepoch('now', 'start of day', '-13 days') * 1000 GROUP BY day ORDER BY day DESC").all(),
