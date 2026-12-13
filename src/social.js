@@ -108,7 +108,7 @@ function createSocial({ cfg, logins, listing, sendMail }) {
     const cs = db.prepare(`SELECT * FROM (SELECT c.*, u.username, ROW_NUMBER() OVER (PARTITION BY c.event_id ORDER BY c.id DESC) rn, COUNT(*) OVER (PARTITION BY c.event_id) total
       ${COMMENTS} c.event_id IN (SELECT value FROM json_each(@ids)) AND ${ONLINE} AND ${unblocked('c.author_id', 'c.user_id')}) WHERE rn <= ${PREVIEW} ORDER BY id`).all(at);
     const likes = db.prepare(`SELECT l.event_id, COUNT(*) n, MAX(l.user_id = @viewer) mine FROM likes l JOIN events e ON e.id = l.event_id JOIN users u ON u.id = l.user_id
-      WHERE l.event_id IN (SELECT value FROM json_each(@ids)) AND l.user_id <> e.user_id AND ${ONLINE} AND ${unblocked('l.user_id', 'e.user_id')} GROUP BY l.event_id`).all(at);
+      WHERE l.event_id IN (SELECT value FROM json_each(@ids)) AND ${ONLINE} AND ${unblocked('l.user_id', 'e.user_id')} GROUP BY l.event_id`).all(at);
     return events.map((e) => {
       const l = likes.find((x) => x.event_id === e.id);
       const mine = cs.filter((c) => c.event_id === e.id);

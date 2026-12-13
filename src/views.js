@@ -130,7 +130,7 @@ const commentForm = (ctx, target, back) => `<form class="stack" method="post" ac
 <div class="hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div><button>Comment</button></form>`;
 // likes and comments under a feed update
 const social = (ctx, e, owner, back) => {
-  const like = ctx.user && ctx.user.username !== owner ? ` <form class="inline" method="post" action="/like">${csrfField(ctx)}<input type="hidden" name="event" value="${e.id}"><input type="hidden" name="back" value="${back}"><button class="link" name="action" value="${e.liked ? 'unlike' : 'like'}">${e.liked ? 'unlike' : 'like'}</button></form>` : '';
+  const like = ctx.user ? ` <form class="inline" method="post" action="/like">${csrfField(ctx)}<input type="hidden" name="event" value="${e.id}"><input type="hidden" name="back" value="${back}"><button class="link" name="action" value="${e.liked ? 'unlike' : 'like'}">${e.liked ? 'unlike' : 'like'}</button></form>` : '';
   return `<div class="social">${e.likes} like${e.likes === 1 ? '' : 's'}${like}
 ${e.commentCount > e.comments.length ? `<p class="note"><a href="${esc(updateUrl(owner, e))}">See all ${e.commentCount} comments</a></p>` : ''}
 ${e.comments.map((c) => commentHtml(ctx, c, !!ctx.user && ctx.user.username === owner, back)).join('')}

@@ -74,16 +74,14 @@ test('a Site cannot like its own Update or spend a like attempt on it', () => {
   assert.equal(social.like(me, theirs), 'limited');
 });
 
-test('public counts ignore stored self-likes while another Site can like and unlike', () => {
+test('another Site can like and unlike an Update and the owner is notified', () => {
   const owner = add({ note_mail: 'like' });
   const visitor = add();
   const target = on(owner, update(owner));
   const sent = mail.length;
-  db.prepare('INSERT INTO likes (event_id, user_id, created_at) VALUES (?, ?, ?)').run(target.ev.id, owner.id, Date.now());
   const details = (viewer) => social.details([target.ev], viewer)[0];
 
   assert.equal(details(null).likes, 0);
-  assert.equal(details(owner).liked, false);
   assert.equal(social.like(visitor, target), 'ok');
   assert.equal(details(null).likes, 1);
   assert.equal(details(visitor).liked, true);
@@ -92,7 +90,6 @@ test('public counts ignore stored self-likes while another Site can like and unl
   assert.equal(social.unlike(visitor, target), 'ok');
   assert.equal(details(null).likes, 0);
   assert.equal(details(visitor).liked, false);
-  assert.ok(db.prepare('SELECT 1 FROM likes WHERE event_id = ? AND user_id = ?').get(target.ev.id, owner.id));
 });
 
 test('a Block applies both ways: neither member can follow, comment on or like the other, and a blocked comment looks sent', () => {
