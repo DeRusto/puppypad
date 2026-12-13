@@ -540,7 +540,7 @@ ${meter('Hits', user.hits)}</div>
 ${!d.hasIndex && !user.banned ? `<div id="noindex"><h3>Your site has no front page</h3>
 <p class="err">There is no <code>index.html</code> at the top of your site, so visitors to ${esc(url)} get a "page not found". Rename one of your pages to <code>index.html</code>, or make a new front page from a starter:</p>
 ${starterForm(ctx, 'Make my front page')}</div>` : ''}
-${d.listed || user.banned || user.hidden ? '' : `<p class="note">Your site is online, but it shows up in the dog park, on the home page and in the webring (if you join it) only after your first edit${cfg.NEW_SITE_HOURS > 0 ? ` and once it is ${cfg.NEW_SITE_HOURS} hours old` : ''}. Make it yours!</p>`}
+${d.listed || user.banned || user.hidden || user.admin_hidden ? '' : `<p class="note">Your site is online, but it shows up in the dog park, on the home page and in the webring (if you join it) only after your first edit${cfg.NEW_SITE_HOURS > 0 ? ` and once it is ${cfg.NEW_SITE_HOURS} hours old` : ''}; until then it also asks search engines not to index it. Make it yours!</p>`}
 ${d.canAdd ? `<details><summary>Add another site to this login</summary><form class="stack" method="post" action="/dashboard/sites/new">${csrfField(ctx)}<label for="newsite">Site name (supporters, up to 5 sites)</label><div class="row"><input type="text" id="newsite" name="username" required maxlength="30"><button>Add site</button></div></form></details>` : ''}</section>
 
 <div class="cols"><div>
@@ -566,6 +566,7 @@ ${UPLOADER(ctx)}
 <div class="row"><input type="text" id="tagline" name="tagline" maxlength="100" value="${esc(user.tagline)}"><button>Save</button></div></form>
 <form class="stack mt" method="post" action="/dashboard/tags">${csrfField(ctx)}<label for="tags">Tags: up to 5, separated by spaces, like <code>pixel-art cats retro</code></label>
 <div class="row"><input type="text" id="tags" name="tags" maxlength="130" value="${esc(user.tags)}"><button>Save</button></div></form>
+${user.admin_hidden ? `<p class="err">A moderator hid your site from browsing${user.admin_hide_reason ? `: ${esc(user.admin_hide_reason)}` : ''}. Its address and profile still work, but it stays off the dog park, feeds and the webring, and asks search engines not to index it. Write to ${esc(cfg.ABUSE_EMAIL)} to appeal.</p>` : ''}
 <form class="stack mt" method="post" action="/dashboard/hidden">${csrfField(ctx)}<input type="hidden" name="hidden" value="${user.hidden ? '0' : '1'}">
 <p class="note">${user.hidden ? 'Your site is hidden: it stays off the dog park, the home page, feeds and the webring, and asks search engines not to index it. Its address and profile still work.' : 'Want a quiet corner? Hide your site from browsing, feeds, the webring and search engines. Its address and profile keep working.'}</p>
 <button>${user.hidden ? 'Show my site again' : 'Hide my site from browsing'}</button></form>
@@ -1050,7 +1051,7 @@ ${reports.rows.map((r) => `<tr><td>${ago(r.created_at)}</td><td><a href="${esc(c
 <section class="box"><h2>${q ? `Members matching “${esc(q)}”` : 'Newest members'}</h2>
 <form class="stack" method="get" action="/admin"><label for="q">Find a member by name, email or signup IP</label><div class="row"><input type="search" id="q" name="q" value="${esc(q)}"><button>Search</button></div>${q ? '<p class="note"><a href="/admin">Clear the search</a></p>' : ''}</form>
 <div class="scroll mt"><table><tr><th>Site</th><th>Email</th><th>Joined</th><th>State</th><th>Signup IP</th><th>Disk</th><th>Bandwidth today</th><th></th></tr>
-${users.map((u) => `<tr><td><a href="${esc(ctx.cfg.siteUrl(u.username))}" target="_blank">${esc(u.username)}</a></td><td>${esc(u.email)}</td><td>${ago(u.created_at)}</td><td>${u.banned ? 'banned' : u.verified ? 'live' : 'unverified'}${u.domain && u.domain.state !== 'ended' ? `<br><small>${esc(u.domain.host)} (${u.domain.state})</small>` : ''}${u.until > Date.now() ? `<br><small>supporter to ${date(u.until).slice(0, 10)}${u.stripe_customer_id ? ' (Stripe)' : ''}</small>` : ''}</td><td>${esc(u.signup_ip)}</td><td class="num">${fmtBytes(u.disk)}</td><td class="num">${fmtBytes(u.bandwidth)}</td><td>${act(u.username)}</td></tr>`).join('') || '<tr><td colspan="8">No members found.</td></tr>'}</table></div></section>
+${users.map((u) => `<tr><td><a href="${esc(ctx.cfg.siteUrl(u.username))}" target="_blank">${esc(u.username)}</a></td><td>${esc(u.email)}</td><td>${ago(u.created_at)}</td><td>${u.banned ? 'banned' : u.verified ? 'live' : 'unverified'}${u.admin_hidden ? '<br><small>admin-hidden</small>' : ''}${u.hidden ? '<br><small>hidden by member</small>' : ''}${u.domain && u.domain.state !== 'ended' ? `<br><small>${esc(u.domain.host)} (${u.domain.state})</small>` : ''}${u.until > Date.now() ? `<br><small>supporter to ${date(u.until).slice(0, 10)}${u.stripe_customer_id ? ' (Stripe)' : ''}</small>` : ''}</td><td>${esc(u.signup_ip)}${u.sameIp ? `<br><small><a href="/admin?q=${encodeURIComponent(u.signup_ip)}">${u.sameIp} other account${u.sameIp === 1 ? '' : 's'} from this IP</a></small>` : ''}</td><td class="num">${fmtBytes(u.disk)}</td><td class="num">${fmtBytes(u.bandwidth)}</td><td>${act(u.username)}</td></tr>`).join('') || '<tr><td colspan="8">No members found.</td></tr>'}</table></div></section>
 
 <section class="box"><h2>Moderation log <small>(last 100)</small></h2><div class="scroll"><table><tr><th>When</th><th>Moderator</th><th>Action</th><th>Site</th><th>Details</th></tr>
 ${log.map((l) => `<tr><td>${ago(l.created_at)}</td><td>${esc(l.admin)}</td><td>${esc(l.action)}</td><td>${esc(l.site)}</td><td>${esc(l.detail)}</td></tr>`).join('') || '<tr><td colspan="5">Nothing yet.</td></tr>'}</table></div></section>
@@ -1062,6 +1063,11 @@ ${site ? `<p>Acting on <b>${esc(site)}</b>: <a href="${esc(ctx.cfg.siteUrl(site)
 <label for="breason">Reason shown to the member</label><input type="text" id="breason" name="reason" maxlength="200">
 <div class="acts"><button name="action" value="ban" class="danger">Take down</button><button name="action" value="unban">Restore</button>${domains ? '<button name="action" value="detach">Detach domain</button>' : ''}</div>
 <details><summary>Delete for good</summary><p class="note">Removes the account and every file. This cannot be undone.</p><button name="action" value="delete" class="danger">Delete account and files</button></details></form>
+<details class="mt"><summary>Hide from browsing</summary>
+<p class="note">The site stays reachable by address and profile, but leaves the dog park, feeds and the webring, and asks search engines not to index it. The member cannot undo a moderator hide.</p>
+<form class="stack" method="post" action="/admin/hide">${csrfField(ctx)}${siteField('hsite')}
+<label for="hreason">Reason shown to the member</label><input type="text" id="hreason" name="reason" maxlength="200">
+<div class="acts"><button name="action" value="hide">Hide site</button><button name="action" value="unhide">Unhide site</button></div></form></details>
 <details class="mt"><summary>Supporter</summary>
 <form class="stack" method="post" action="/admin/supporter">${csrfField(ctx)}${siteField('ssite')}
 <label for="sdays">Days from now (0 removes supporter)</label><input type="number" id="sdays" name="days" min="0" max="3650" value="365" required><button>Set supporter</button></form></details>

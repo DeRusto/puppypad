@@ -142,6 +142,9 @@ const dropTemp = (files) => { for (const f of files) if (f && f.path) fs.rmSync(
 // Online, not hidden and Listed (src/listing.js); the webring takes only Listed Sites that joined it (profiles and addresses work for every Online Site)
 const listing = createListing({ cfg });
 const { ONLINE, listedWhere } = listing;
+// a Site asks search engines not to index it until it is Listed (edited and past the new-site wait):
+// a throwaway SEO page gets no search value while it waits, and a real new member loses nothing they had
+const noindexUnlessListed = (res, site) => { if (!listing.isListed(site)) res.set('X-Robots-Tag', 'noindex'); };
 // Each member keeps the largest QUOTA_MB they have had: raising it in .env grows every site, lowering it only affects new signups
 db.prepare('UPDATE users SET quota_mb = ? WHERE quota_mb < ?').run(cfg.QUOTA_MB, cfg.QUOTA_MB);
 
@@ -240,7 +243,7 @@ site.use((req, res, next) => {
   const live = !req.customHost && (req.method === 'GET' || req.method === 'HEAD') && domains.liveHost(owner.username);
   if (live) return res.set('Cache-Control', 'public, max-age=86400').redirect(301, `https://${live}${req.originalUrl}`);
   req.owner = owner;
-  if (owner.hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, owner);
   next();
 });
 
@@ -523,7 +526,7 @@ function showProfile(req, res, name, m, status = 200) {
     return res.status(404).send(V.notices.noSuchSite(req.ctx));
   }
   const me = req.ctx.user;
-  if (p.hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, p);
   res.status(status).send(V.profile(req.ctx, m, {
     p: hasShot(p),
     following: social.isFollowing(me, p),
@@ -588,7 +591,7 @@ main.get('/site/:name/update/:id', (req, res) => {
   const p = db.prepare(`SELECT * FROM users WHERE username = ? AND ${ONLINE}`).get(String(req.params.name).toLowerCase());
   const ev = p && db.prepare('SELECT * FROM events WHERE id = ? AND user_id = ?').get(Number(req.params.id) || 0, p.id);
   if (!ev) return res.status(404).send(V.notices.updateGone(req.ctx));
-  if (p.hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, p);
   res.send(V.update(req.ctx, { p, e: social.details([ev], req.ctx.user)[0], comments: social.comments(req.ctx.user, { owner: p, ev }, req.query.page) }));
 });
 // the newest page marks everything read; older pages carry ?since= so they still show what was new on arrival
@@ -624,7 +627,7 @@ main.get('/site/:name/feed.xml', (req, res) => {
     const to = names.renamedTo(String(req.params.name).toLowerCase());
     return to ? res.set('Cache-Control', 'public, max-age=86400').redirect(301, `/site/${to}/feed.xml`) : res.sendStatus(404);
   }
-  if (p.hidden) res.set('X-Robots-Tag', 'noindex');
+  noindexUnlessListed(res, p);
   atom(res, {
     title: `${p.username} on ${cfg.SITE_NAME}`, path: `/site/${p.username}/feed.xml`, link: cfg.siteUrl(p.username) + '/',
     events: db.prepare('SELECT *, ? AS username FROM events WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(p.username, p.id),
@@ -1114,10 +1117,17 @@ main.post('/dashboard/domain/remove', auth, (req, res) => {
   if (domains.remove(req.ctx.user) && c.state !== 'ended') return domainBack(res, 'ok', `Removed ${c.host}. Your site is back at its own address.`);
   res.redirect('/dashboard');
 });
+// the two hide flags are independent: the member's toggle never lifts a moderator hide, so the feedback says which one still holds
+// the notice reads the Site after the update, so a moderator hide that landed while the form was in flight is seen
+const memberHideNotice = (hide, site) => {
+  if (hide) return 'Your site is hidden from browsing.';
+  if (site.admin_hidden) return 'Your site is still hidden from browsing by a moderator.';
+  return listing.isListed(site) ? 'Your site is back in the listings.' : 'Your site is no longer hidden by you. It joins the listings once it has an edit and is past the new-site wait.';
+};
 main.post('/dashboard/hidden', auth, canEdit, (req, res) => {
   const hide = req.body.hidden === '1';
   db.prepare('UPDATE users SET hidden = ? WHERE id = ?').run(hide ? 1 : 0, req.ctx.user.id);
-  res.redirect(`/dashboard?ok=${encodeURIComponent(hide ? 'Your site is hidden from browsing.' : 'Your site is back in the listings.')}`);
+  res.redirect(`/dashboard?ok=${encodeURIComponent(memberHideNotice(hide, db.prepare('SELECT * FROM users WHERE id = ?').get(req.ctx.user.id)))}`);
 });
 main.get('/dashboard/guestbook', auth, (req, res) => res.send(V.guestbookAdmin(req.ctx, null, guestbook.page(req.ctx.user, req.query.page, { all: true }), guestbook.blocked(req.ctx.user))));
 // an entry's buttons send the page they were on, so the owner lands back there
@@ -1369,7 +1379,7 @@ api.get('/site', (req, res) => {
   const used = files.usage(u.username);
   const lim = limitsFor(u);
   res.json({
-    name: u.username, url: `${cfg.siteUrl(u.username)}/`, profile: `${cfg.BASE_URL}/site/${u.username}`, listed: listing.isListed(u), hidden: !!u.hidden,
+    name: u.username, url: `${cfg.siteUrl(u.username)}/`, profile: `${cfg.BASE_URL}/site/${u.username}`, listed: listing.isListed(u), hidden: !!(u.hidden || u.admin_hidden),
     used_bytes: used.total, quota_bytes: lim.quotaMB * 1048576, files: used.count, max_files: MAX_FILES, max_file_bytes: lim.fileMB * 1048576,
     bandwidth_today_bytes: bwToday(u), bandwidth_cap_bytes: cfg.BANDWIDTH_MB * 1048576, hits: u.hits, updated_at: new Date(u.updated_at).toISOString(),
     allowed_types: [...U.ALLOWED_EXT], any_type: lim.anyType,
@@ -1470,7 +1480,7 @@ const showAdmin = (req, res, m) => {
     site: String(req.query.site || '').trim().slice(0, 100), // fills the site boxes after "act" on a report or member
     reports: { rows: db.prepare(`SELECT * FROM reports WHERE status = 'open' ORDER BY id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`).all(), page, pages },
     log: db.prepare('SELECT * FROM admin_log ORDER BY id DESC LIMIT 100').all(),
-    users: users.map((u) => ({ ...u, until: supporterUntil(u), disk: files.usage(u.username).total, bandwidth: bwToday(u), domain: cfg.CUSTOM_DOMAINS && domains.claimOf(u) })),
+    users: users.map((u) => ({ ...u, until: supporterUntil(u), disk: files.usage(u.username).total, bandwidth: bwToday(u), domain: cfg.CUSTOM_DOMAINS && domains.claimOf(u), sameIp: u.signup_ip ? db.prepare('SELECT COUNT(DISTINCT COALESCE(login_id, id)) n FROM users WHERE signup_ip = ? AND COALESCE(login_id, id) != ?').get(u.signup_ip, u.login_id || u.id).n : 0 })),
     // Custom domains by state, and the failing ones with why; null while the flag is off
     domains: cfg.CUSTOM_DOMAINS && domains.summary(),
     signups: db.prepare("SELECT date(created_at / 1000, 'unixepoch') day, COUNT(*) n FROM users WHERE created_at >= unixepoch('now', 'start of day', '-13 days') * 1000 GROUP BY day ORDER BY day DESC").all(),
@@ -1559,6 +1569,27 @@ main.post('/admin/card-clear', auth, adminOnly, (req, res) => {
     return true;
   })();
   showAdmin(req, res, cleared ? { ok: `Cleared the card style of ${target.username}.` } : { err: 'No card style on that site.' });
+});
+// a moderator hide is separate from the member's own dashboard toggle, so the member can't undo it;
+// the site stays reachable by address and profile, off every listing, and asks not to be indexed
+// the notice reads the Site after the update; a lifted hide only says "back in the listings" when the listing rule agrees
+const adminHideNotice = (site, hide) => {
+  if (hide) return `${site.username} is hidden from browsing.`;
+  if (site.hidden) return `${site.username} is no longer hidden by a moderator, but the member still has it hidden from browsing.`;
+  return listing.isListed(site) ? `${site.username} is back in the listings.` : `${site.username} is no longer hidden by a moderator.`;
+};
+main.post('/admin/hide', auth, adminOnly, (req, res) => {
+  const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());
+  if (!target) return showAdmin(req, res, { err: 'No site with that name.' });
+  if (isAdmin(target)) return showAdmin(req, res, { err: 'That is an admin account.' });
+  const hide = req.body.action === 'hide';
+  const reason = String(req.body.reason || '').trim().slice(0, 200);
+  if (hide && !reason) return showAdmin(req, res, { err: 'Give a reason; the member sees it.' });
+  db.transaction(() => {
+    db.prepare('UPDATE users SET admin_hidden = ?, admin_hide_reason = ? WHERE id = ?').run(hide ? 1 : 0, hide ? reason : '', target.id);
+    adminLog(req, hide ? 'hide' : 'unhide', target.username, reason);
+  })();
+  showAdmin(req, res, { ok: adminHideNotice(db.prepare('SELECT * FROM users WHERE id = ?').get(target.id), hide) });
 });
 main.post('/admin/ban', auth, adminOnly, async (req, res) => {
   const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());

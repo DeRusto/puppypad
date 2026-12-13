@@ -795,18 +795,53 @@ test('admin actions land in the moderation log', async () => {
   const login = await req('post', '/login').type('form').send({ username: 'boss@example.com', password: 'longpassword1' });
   const cookie = login.headers['set-cookie'][0].split(';')[0];
   const csrf = (await req('get', '/admin').set('Cookie', cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
-  await member('logged');
+  const logged = await member('logged');
+  makeListed('logged');
   db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES ('logged', 'Spam', 'buy pills', ?)").run(Date.now());
   const rid = db.prepare("SELECT id FROM reports WHERE site = 'logged'").get().id;
   const post = (url, body) => req('post', url).set('Cookie', cookie).type('form').send({ _csrf: csrf, ...body });
   await post('/admin/report-close', { id: rid });
   await post('/admin/ban', { site: 'logged', action: 'ban', reason: 'spam pages' });
   await post('/admin/ban', { site: 'logged', action: 'unban' });
+  // a moderator hide: off listings and noindex, reachable by address, and the member's own toggle cannot undo it
+  assert.match((await req('get', '/browse')).text, /logged/);
+  assert.match((await post('/admin/hide', { site: 'logged', action: 'hide' })).text, /Give a reason/);
+  assert.match((await post('/admin/hide', { site: 'logged', action: 'hide', reason: 'gray-area game embed' })).text, /hidden from browsing/);
+  assert.doesNotMatch((await req('get', '/browse')).text, /logged/);
+  assert.doesNotMatch((await req('get', '/sitemap.xml')).text, /logged/);
+  const pad = await req('get', '/', 'logged.pad.test');
+  assert.equal(pad.status, 200);
+  assert.equal(pad.headers['x-robots-tag'], 'noindex');
+  // the take-down above ended logged's sessions, so sign back in as them
+  const back = await req('post', '/login').type('form').send({ username: 'logged', password: 'longpassword1' });
+  logged.cookie = back.headers['set-cookie'][0].split(';')[0];
+  logged.csrf = (await req('get', '/dashboard').set('Cookie', logged.cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
+  // the member's toggle never lifts a moderator hide, and the reply says the hide still holds
+  const memberToggle = async (hidden) => decodeURIComponent((await req('post', '/dashboard/hidden').set('Cookie', logged.cookie).type('form').send({ _csrf: logged.csrf, hidden })).headers.location);
+  assert.match(await memberToggle('0'), /Your site is still hidden from browsing by a moderator\./);
+  assert.doesNotMatch((await req('get', '/browse')).text, /logged/);
+  assert.match((await req('get', '/dashboard').set('Cookie', logged.cookie)).text, /A moderator hid your site from browsing: gray-area game embed/);
+  // the moderator lifts while the member still hides: the reply must not claim it is listed
+  assert.match(await memberToggle('1'), /Your site is hidden from browsing\./);
+  const modUnhideWhileMemberHides = (await post('/admin/hide', { site: 'logged', action: 'unhide' })).text;
+  assert.match(modUnhideWhileMemberHides, /logged is no longer hidden by a moderator, but the member still has it hidden from browsing\./);
+  assert.doesNotMatch(modUnhideWhileMemberHides, /back in the listings/);
+  assert.doesNotMatch((await req('get', '/browse')).text, /logged/);
+  // with the member's own hide lifted too, the site is back in the listings
+  assert.match(await memberToggle('0'), /Your site is back in the listings\./);
+  assert.match((await req('get', '/browse')).text, /logged/);
+  // the moderator hides and lifts again while the member shows it: the plain case says back in the listings
+  assert.match((await post('/admin/hide', { site: 'logged', action: 'hide', reason: 'gray-area game embed' })).text, /hidden from browsing/);
+  assert.match((await post('/admin/hide', { site: 'logged', action: 'unhide' })).text, /logged is back in the listings\./);
+
+  assert.match((await req('get', '/browse')).text, /logged/);
+  assert.equal((await req('get', '/', 'logged.pad.test')).headers['x-robots-tag'], undefined);
   await post('/admin/ban', { site: 'logged', action: 'delete', reason: 'repeat spam' });
   const rows = db.prepare("SELECT admin, action, detail FROM admin_log WHERE site = 'logged' ORDER BY id").all();
-  assert.deepEqual(rows.map((r) => [r.admin, r.action]), [['boss', 'close report'], ['boss', 'take down'], ['boss', 'restore'], ['boss', 'delete']]);
+  assert.deepEqual(rows.map((r) => [r.admin, r.action]), [['boss', 'close report'], ['boss', 'take down'], ['boss', 'restore'], ['boss', 'hide'], ['boss', 'unhide'], ['boss', 'hide'], ['boss', 'unhide'], ['boss', 'delete']]);
   assert.equal(rows[0].detail, 'Spam: buy pills');
   assert.equal(rows[1].detail, 'spam pages');
+  assert.equal(rows[3].detail, 'gray-area game embed');
   const page = await req('get', '/admin').set('Cookie', cookie);
   assert.match(page.text, /Moderation log/);
   assert.match(page.text, /repeat spam/);
@@ -816,11 +851,13 @@ test('admin finds members by name, email or signup IP, and shows signups per day
   const login = await req('post', '/login').type('form').send({ username: 'boss@example.com', password: 'longpassword1' });
   const cookie = login.headers['set-cookie'][0].split(';')[0];
   await member('findme');
-  db.prepare("UPDATE users SET signup_ip = '203.0.113.9' WHERE username = 'findme'").run();
+  await member('iptwo');
+  db.prepare("UPDATE users SET signup_ip = '203.0.113.9' WHERE username IN ('findme', 'iptwo')").run();
   const find = async (q) => (await req('get', `/admin?q=${encodeURIComponent(q)}`).set('Cookie', cookie)).text;
   for (const q of ['FINDM', 'findme@', '203.0.113.9']) assert.match(await find(q), />findme<\/a>/, q);
   assert.doesNotMatch(await find('203.0.113'), /203\.0\.113\.9/); // IPs match whole, not in part
   assert.match(await find('100%'), /No members found/);
+  assert.match(await find('findme'), /1 other account from this IP/); // same-IP accounts are flagged, not blocked
   // 14 whole UTC days including today: a signup at midnight 13 days ago counts, one a millisecond earlier does not
   const start = new Date().setUTCHours(0, 0, 0, 0) - 13 * 86400000;
   const day = (t) => new Date(t).toISOString().slice(0, 10);
@@ -1442,6 +1479,38 @@ test('a hidden site stays off listings, feeds and the ring, and asks not to be i
   await req('post', '/dashboard/hidden').set('Cookie', a.cookie).type('form').send({ _csrf: a.csrf, hidden: '0' });
   assert.match((await req('get', '/browse')).text, /shyone/);
   assert.equal((await req('get', '/', 'shyone.pad.test')).headers['x-robots-tag'], undefined);
+});
+
+test('a new site asks not to be indexed until it is listed', async () => {
+  const a = await member('freshpad');
+  await req('post', '/dashboard/save').set('Cookie', a.cookie).type('form').send({ _csrf: a.csrf, path: 'index.html', content: 'hi' });
+  assert.equal((await req('get', '/', 'freshpad.pad.test')).headers['x-robots-tag'], 'noindex');
+  assert.equal((await req('get', '/site/freshpad')).headers['x-robots-tag'], 'noindex');
+  makeListed('freshpad');
+  assert.equal((await req('get', '/', 'freshpad.pad.test')).headers['x-robots-tag'], undefined);
+  assert.equal((await req('get', '/site/freshpad')).headers['x-robots-tag'], undefined);
+});
+
+test('unhide notices say back in the listings only when the Site is listed', async () => {
+  const boss = await cardBoss();
+  const fresh = await member('notyet');
+  const toggle = async (hidden) => decodeURIComponent((await req('post', '/dashboard/hidden').set('Cookie', fresh.cookie).type('form').send({ _csrf: fresh.csrf, hidden })).headers.location);
+  assert.match(await toggle('1'), /Your site is hidden from browsing\./);
+  assert.match(await toggle('0'), /Your site is no longer hidden by you\. It joins the listings once it has an edit/);
+  assert.doesNotMatch(await toggle('1'), /back in the listings/);
+  assert.match(await toggle('0'), /no longer hidden by you/);
+  assert.match((await post(boss, '/admin/hide', { site: 'notyet', action: 'hide', reason: 'gray-area game embed' })).text, /notyet is hidden from browsing/);
+  assert.match(await toggle('1'), /Your site is hidden from browsing\./);
+  const both = (await req('get', '/admin?q=notyet').set('Cookie', boss.cookie)).text.split('<tr>').find((r) => r.includes('>notyet</a>'));
+  assert.match(both, /admin-hidden/);
+  assert.match(both, /hidden by member/);
+  assert.match((await post(boss, '/admin/hide', { site: 'notyet', action: 'unhide' })).text, /notyet is no longer hidden by a moderator, but the member still has it hidden/);
+  assert.match(await toggle('0'), /Your site is back in the listings\.|no longer hidden by you/);
+  assert.match((await post(boss, '/admin/hide', { site: 'notyet', action: 'hide', reason: 'gray-area game embed' })).text, /notyet is hidden from browsing/);
+  const lifted = (await post(boss, '/admin/hide', { site: 'notyet', action: 'unhide' })).text;
+  assert.match(lifted, /notyet is no longer hidden by a moderator\./);
+  assert.doesNotMatch(lifted, /back in the listings/);
+  assert.doesNotMatch((await req('get', '/browse')).text, /notyet/);
 });
 
 test('bandwidth guard: daily cap per site, hotlinked media throttled, usage on dashboard and admin', async () => {
@@ -2544,6 +2613,20 @@ test('the editor loads CodeMirror and its addons from our own server, cached for
     assert.equal(res.status, 200, f);
     assert.match(res.headers['cache-control'], /immutable/);
   }
+});
+
+test('admin same-IP flag counts other logins once, not a login\'s own extra sites', async () => {
+  const boss = await cardBoss();
+  const owner = await member('ipowner');
+  db.prepare("UPDATE users SET supporter_until = ? WHERE username = 'ipowner'").run(Date.now() + 86400000);
+  assert.match((await req('post', '/dashboard/sites/new').set('Cookie', owner.cookie).type('form').send({ _csrf: owner.csrf, username: 'ipowner-two' })).headers.location, /ok=/);
+  await member('ipstranger');
+  db.prepare("UPDATE users SET signup_ip = '198.51.100.7' WHERE username IN ('ipowner', 'ipowner-two', 'ipstranger')").run();
+  const rows = (await req('get', '/admin?q=198.51.100.7').set('Cookie', boss.cookie)).text.split('<tr>');
+  const flagOf = (name) => rows.find((r) => r.includes(`>${name}</a>`)).match(/(\d+) other accounts? from this IP/)?.[1];
+  assert.equal(flagOf('ipowner'), '1'); // ipstranger is the only other login; ipowner-two is its own login's site
+  assert.equal(flagOf('ipowner-two'), '1');
+  assert.equal(flagOf('ipstranger'), '1'); // the owner's login counts once, not once per site
 });
 
 test('supporters run several sites under one login; free members cannot', async () => {
