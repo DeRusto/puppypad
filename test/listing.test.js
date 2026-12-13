@@ -19,11 +19,12 @@ test('Online, not hidden and Listed agree in SQL and JS, for a table of Site row
     ['takendown', { verified: 1, banned: 1, hidden: 0, updates: 1, created_at: old }, false, false, false],
     ['withlogin', { verified: 1, banned: 2, hidden: 0, updates: 1, created_at: old }, false, false, false],
     ['shy', { verified: 1, banned: 0, hidden: 1, updates: 1, created_at: old }, true, false, false],
+    ['modhidden', { verified: 1, banned: 0, hidden: 0, admin_hidden: 1, updates: 1, created_at: old }, true, false, false],
     ['neveredited', { verified: 1, banned: 0, hidden: 0, updates: 0, created_at: old }, true, true, false],
     ['brandnew', { verified: 1, banned: 0, hidden: 0, updates: 3, created_at: Date.now() }, true, true, false],
   ];
-  const add = db.prepare("INSERT INTO users (username, email, pw_hash, verified, banned, hidden, updates, created_at, updated_at) VALUES (@username, @email, 'x', @verified, @banned, @hidden, @updates, @created_at, 0)");
-  for (const [username, f] of table) add.run({ username, email: `${username}@x.test`, ...f });
+  const add = db.prepare("INSERT INTO users (username, email, pw_hash, verified, banned, hidden, admin_hidden, updates, created_at, updated_at) VALUES (@username, @email, 'x', @verified, @banned, @hidden, @admin_hidden, @updates, @created_at, 0)");
+  for (const [username, f] of table) add.run({ username, email: `${username}@x.test`, admin_hidden: 0, ...f });
   const sql = (where) => db.prepare(`SELECT username FROM users WHERE ${where} ORDER BY id`).all().map((r) => r.username);
   const want = (i) => table.filter((r) => r[i]).map((r) => r[0]);
   assert.deepEqual(sql(ONLINE), want(2));

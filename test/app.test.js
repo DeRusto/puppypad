@@ -1444,6 +1444,34 @@ test('a hidden site stays off listings, feeds and the ring, and asks not to be i
   assert.equal((await req('get', '/', 'shyone.pad.test')).headers['x-robots-tag'], undefined);
 });
 
+test('a moderator hide keeps a site off listings and the member cannot undo it', async () => {
+  const a = await member('modshy');
+  makeListed('modshy');
+  await req('post', '/dashboard/save').set('Cookie', a.cookie).type('form').send({ _csrf: a.csrf, path: 'index.html', content: 'hi' });
+  assert.match((await req('get', '/browse')).text, /modshy/);
+  const login = await req('post', '/login').type('form').send({ username: 'boss@example.com', password: 'longpassword1' });
+  const cookie = login.headers['set-cookie'][0].split(';')[0];
+  const csrf = (await req('get', '/admin').set('Cookie', cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
+  const post = (body) => req('post', '/admin/hide').set('Cookie', cookie).type('form').send({ _csrf: csrf, ...body });
+  assert.match((await post({ site: 'modshy', action: 'hide' })).text, /Give a reason/);
+  assert.match((await post({ site: 'modshy', action: 'hide', reason: 'gray-area game embed' })).text, /hidden from browsing/);
+  assert.doesNotMatch((await req('get', '/browse')).text, /modshy/);
+  assert.doesNotMatch((await req('get', '/sitemap.xml')).text, /modshy/);
+  const page = await req('get', '/', 'modshy.pad.test');
+  assert.equal(page.status, 200);
+  assert.equal(page.headers['x-robots-tag'], 'noindex');
+  // the member's own toggle does not lift a moderator hide, and their dashboard says why
+  await req('post', '/dashboard/hidden').set('Cookie', a.cookie).type('form').send({ _csrf: a.csrf, hidden: '0' });
+  assert.doesNotMatch((await req('get', '/browse')).text, /modshy/);
+  assert.match((await req('get', '/dashboard').set('Cookie', a.cookie)).text, /A moderator hid your site from browsing: gray-area game embed/);
+  assert.match((await post({ site: 'modshy', action: 'unhide' })).text, /back in the listings/);
+  assert.match((await req('get', '/browse')).text, /modshy/);
+  assert.equal((await req('get', '/', 'modshy.pad.test')).headers['x-robots-tag'], undefined);
+  const rows = db.prepare("SELECT action, detail FROM admin_log WHERE site = 'modshy' ORDER BY id").all();
+  assert.deepEqual(rows.map((r) => r.action), ['hide', 'unhide']);
+  assert.equal(rows[0].detail, 'gray-area game embed');
+});
+
 test('bandwidth guard: daily cap per site, hotlinked media throttled, usage on dashboard and admin', async () => {
   const m = await member('bigpad');
   await upload(m, 'index.html', '<p>hi</p>');

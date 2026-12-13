@@ -240,7 +240,7 @@ site.use((req, res, next) => {
   const live = !req.customHost && (req.method === 'GET' || req.method === 'HEAD') && domains.liveHost(owner.username);
   if (live) return res.set('Cache-Control', 'public, max-age=86400').redirect(301, `https://${live}${req.originalUrl}`);
   req.owner = owner;
-  if (owner.hidden) res.set('X-Robots-Tag', 'noindex');
+  if (owner.hidden || owner.admin_hidden) res.set('X-Robots-Tag', 'noindex');
   next();
 });
 
@@ -523,7 +523,7 @@ function showProfile(req, res, name, m, status = 200) {
     return res.status(404).send(V.notices.noSuchSite(req.ctx));
   }
   const me = req.ctx.user;
-  if (p.hidden) res.set('X-Robots-Tag', 'noindex');
+  if (p.hidden || p.admin_hidden) res.set('X-Robots-Tag', 'noindex');
   res.status(status).send(V.profile(req.ctx, m, {
     p: hasShot(p),
     following: social.isFollowing(me, p),
@@ -588,7 +588,7 @@ main.get('/site/:name/update/:id', (req, res) => {
   const p = db.prepare(`SELECT * FROM users WHERE username = ? AND ${ONLINE}`).get(String(req.params.name).toLowerCase());
   const ev = p && db.prepare('SELECT * FROM events WHERE id = ? AND user_id = ?').get(Number(req.params.id) || 0, p.id);
   if (!ev) return res.status(404).send(V.notices.updateGone(req.ctx));
-  if (p.hidden) res.set('X-Robots-Tag', 'noindex');
+  if (p.hidden || p.admin_hidden) res.set('X-Robots-Tag', 'noindex');
   res.send(V.update(req.ctx, { p, e: social.details([ev], req.ctx.user)[0], comments: social.comments(req.ctx.user, { owner: p, ev }, req.query.page) }));
 });
 // the newest page marks everything read; older pages carry ?since= so they still show what was new on arrival
@@ -624,7 +624,7 @@ main.get('/site/:name/feed.xml', (req, res) => {
     const to = names.renamedTo(String(req.params.name).toLowerCase());
     return to ? res.set('Cache-Control', 'public, max-age=86400').redirect(301, `/site/${to}/feed.xml`) : res.sendStatus(404);
   }
-  if (p.hidden) res.set('X-Robots-Tag', 'noindex');
+  if (p.hidden || p.admin_hidden) res.set('X-Robots-Tag', 'noindex');
   atom(res, {
     title: `${p.username} on ${cfg.SITE_NAME}`, path: `/site/${p.username}/feed.xml`, link: cfg.siteUrl(p.username) + '/',
     events: db.prepare('SELECT *, ? AS username FROM events WHERE user_id = ? ORDER BY id DESC LIMIT 30').all(p.username, p.id),
@@ -1369,7 +1369,7 @@ api.get('/site', (req, res) => {
   const used = files.usage(u.username);
   const lim = limitsFor(u);
   res.json({
-    name: u.username, url: `${cfg.siteUrl(u.username)}/`, profile: `${cfg.BASE_URL}/site/${u.username}`, listed: listing.isListed(u), hidden: !!u.hidden,
+    name: u.username, url: `${cfg.siteUrl(u.username)}/`, profile: `${cfg.BASE_URL}/site/${u.username}`, listed: listing.isListed(u), hidden: !!(u.hidden || u.admin_hidden),
     used_bytes: used.total, quota_bytes: lim.quotaMB * 1048576, files: used.count, max_files: MAX_FILES, max_file_bytes: lim.fileMB * 1048576,
     bandwidth_today_bytes: bwToday(u), bandwidth_cap_bytes: cfg.BANDWIDTH_MB * 1048576, hits: u.hits, updated_at: new Date(u.updated_at).toISOString(),
     allowed_types: [...U.ALLOWED_EXT], any_type: lim.anyType,
@@ -1559,6 +1559,21 @@ main.post('/admin/card-clear', auth, adminOnly, (req, res) => {
     return true;
   })();
   showAdmin(req, res, cleared ? { ok: `Cleared the card style of ${target.username}.` } : { err: 'No card style on that site.' });
+});
+// a moderator hide is separate from the member's own dashboard toggle, so the member can't undo it;
+// the site stays reachable by address and profile, off every listing, and asks not to be indexed
+main.post('/admin/hide', auth, adminOnly, (req, res) => {
+  const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());
+  if (!target) return showAdmin(req, res, { err: 'No site with that name.' });
+  if (isAdmin(target)) return showAdmin(req, res, { err: 'That is an admin account.' });
+  const hide = req.body.action === 'hide';
+  const reason = String(req.body.reason || '').trim().slice(0, 200);
+  if (hide && !reason) return showAdmin(req, res, { err: 'Give a reason; the member sees it.' });
+  db.transaction(() => {
+    db.prepare('UPDATE users SET admin_hidden = ?, admin_hide_reason = ? WHERE id = ?').run(hide ? 1 : 0, hide ? reason : '', target.id);
+    adminLog(req, hide ? 'hide' : 'unhide', target.username, reason);
+  })();
+  showAdmin(req, res, { ok: hide ? `${target.username} is hidden from browsing.` : `${target.username} is back in the listings.` });
 });
 main.post('/admin/ban', auth, adminOnly, async (req, res) => {
   const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());
