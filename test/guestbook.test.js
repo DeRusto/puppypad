@@ -79,6 +79,18 @@ test('an entry with a link is held: visitors never see it until the owner approv
   assert.equal(guestbook.page(site, 1).rows.at(-1).message, 'buy at http://spam.example');
 });
 
+test('domain-shaped text is held whatever its TLD; ordinary prose is published at once', () => {
+  const site = add();
+  for (const message of ['bit.ly/abc123', 'visit myshop.shop', 'see this.site', 'example.co.uk', 'http://x', 'www.x', 'a.com']) {
+    assert.equal(sign(site, message), 'held', message);
+  }
+  for (const message of ['great site.', 'e.g. this', '3.14 points', 'hello!', 'Hi!']) {
+    assert.equal(sign(site, message), 'ok', message);
+  }
+  assert.equal(guestbook.page(site, 1).rows.length, 5);
+  assert.equal(guestbook.page(site, 1, { all: true }).rows.length, 12);
+});
+
 test('page: 50 a page, newest first, kept within the pages there are', () => {
   const site = add();
   const put = db.prepare('INSERT INTO guestbook (user_id, name, message, approved, created_at) VALUES (?, ?, ?, ?, ?)');
