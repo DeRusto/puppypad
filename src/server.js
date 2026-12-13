@@ -463,6 +463,10 @@ main.get('/img/pup-hero.webp', asset('pup-hero.webp', 'image/webp'));
 main.get('/img/pup-coder.webp', asset('pup-coder.webp', 'image/webp'));
 main.get('/img/pup-accident.webp', asset('pup-accident.webp', 'image/webp'));
 main.get('/img/pup-guestbook.webp', asset('pup-guestbook.webp', 'image/webp'));
+// the home page's 180px and 360px (1x and 2x) versions of four of them, made by scripts/make-home-images.js
+for (const name of ['pup-hero', 'pup-accident', 'pup-guestbook', 'pup-coder']) {
+  for (const width of [180, 360]) main.get(`/img/${name}-${width}.webp`, asset(`${name}-${width}.webp`, 'image/webp'));
+}
 // backgrounds, buttons and effects member pages load from here, so they cache for a long time
 main.get('/assets/:kind/:file', (req, res) => {
   const rel = `${req.params.kind}/${req.params.file}`;
