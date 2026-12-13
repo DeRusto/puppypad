@@ -6,7 +6,7 @@ const U = require('./util');
 const { DAY, PER_PAGE, lines } = U;
 const KEEP = 90 * DAY; // entry addresses are erased and blocks expire after this; the privacy page promises it
 const MAX_BLOCKS = 200; // per Site
-const LINK = /https?:|www\.|[a-z0-9-]+\.(com|net|org|io|co|me|ru|xyz|info|biz|top|click|link)\b/i; // shortcut: a TLD list, not a URL parser
+const LINK = /https?:|www\.|[a-z0-9-]+\.[a-z]{2,}\b/i; // shortcut: anything shaped like label.tld (2+ letters) is held, so ordinary prose with a dot before a word may be held too; not a URL parser
 const NOTIFY = ['instant', 'daily', 'off'];
 
 // listing (src/listing.js) picks the Sites still Online, for the digest
