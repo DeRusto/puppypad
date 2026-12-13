@@ -42,3 +42,15 @@ test('the Content-Security-Policy lets the page load same-origin fonts', async (
   assert.match(csp, /default-src 'self'/);
   assert.doesNotMatch(csp, /font-src (?!'self')/);
 });
+
+test('font files may be loaded cross-origin, by member subdomains', async () => {
+  const res = await get('/fonts/comic-neue-bold.woff2');
+  assert.equal(res.headers['access-control-allow-origin'], '*');
+});
+
+test('pages on member subdomains declare Comic Neue from the main site and never fall back to cursive', async () => {
+  const res = await request(app).get('/').set('Host', 'nobody.pad.test').set('X-Forwarded-For', '10.9.0.3');
+  assert.equal(res.status, 404);
+  assert.match(res.text, /@font-face\{[^}]*url\(http:\/\/pad\.test\/fonts\/comic-neue-bold\.woff2\)/);
+  assert.doesNotMatch(res.text, /cursive/);
+});

@@ -1097,13 +1097,14 @@ ${upgrade ? `<section class="box">${upgradeBox(ctx, upgrade)}</section>` : ''}
 };
 
 // ---- pages served on member subdomains ----
-const bare = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title>
-<style>body{margin:0;padding:12px;background:#fdfeff repeating-linear-gradient(45deg,transparent 0 21px,#d6eafa 21px 22px);color:#14264f;font:15px/1.4 "Comic Sans MS","Comic Neue",cursive}a{color:#0a3fc4}h1{font:700 22px "Comic Sans MS","Comic Neue",cursive;color:#0b4f9e;margin:0 0 8px}
+// the font files live on the main site; member subdomains load them cross-origin (the route sends Access-Control-Allow-Origin)
+const bare = (baseUrl, title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title>
+<style>@font-face{font-family:"Comic Neue";font-weight:700;font-display:swap;src:url(${baseUrl}/fonts/comic-neue-bold.woff2) format("woff2")}body{margin:0;padding:12px;background:#fdfeff repeating-linear-gradient(45deg,transparent 0 21px,#d6eafa 21px 22px);color:#14264f;font:15px/1.4 "Comic Sans MS","Comic Neue",Verdana,Geneva,"DejaVu Sans",sans-serif}a{color:#0a3fc4}h1{font:700 22px "Comic Sans MS","Comic Neue",Verdana,Geneva,"DejaVu Sans",sans-serif;color:#0b4f9e;margin:0 0 8px}
 form{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}label{color:#0b4f9e;font-size:14px}input,textarea{font:15px "Courier New",monospace;background:#fff;color:#000;border:2px inset #2f8fd0;padding:4px;width:100%;box-sizing:border-box}
-button{font:700 14px "Comic Sans MS",cursive;background:#ffe14d;color:#14264f;border:3px outset #fff3a8;padding:3px 12px;align-self:flex-start;cursor:pointer}
+button{font:700 14px "Comic Sans MS","Comic Neue",Verdana,Geneva,"DejaVu Sans",sans-serif;background:#ffe14d;color:#14264f;border:3px outset #fff3a8;padding:3px 12px;align-self:flex-start;cursor:pointer}
 .e{border:2px dashed #2f8fd0;background:#fff;padding:6px 8px;margin-bottom:8px;overflow-wrap:anywhere}.e small{color:#0b4f9e}.hp{position:absolute;left:-9999px}.err{color:#b00000}</style></head><body>${body}</body></html>`;
 
-const sitePage = (cfg, title, html) => bare(title, `<h1>${esc(title)}</h1>${html}<p><a href="${esc(cfg.BASE_URL)}">${esc(cfg.SITE_NAME)}</a></p>`);
+const sitePage = (cfg, title, html) => bare(cfg.BASE_URL, title, `<h1>${esc(title)}</h1>${html}<p><a href="${esc(cfg.BASE_URL)}">${esc(cfg.SITE_NAME)}</a></p>`);
 const reportLink = (cfg, name) => `<p><small><a href="${cfg.BASE_URL}/report?site=${encodeURIComponent(name)}">Report this site</a></small></p>`;
 // what a member subdomain shows when there is no page to serve
 const sitePages = {
@@ -1114,7 +1115,7 @@ const sitePages = {
 };
 
 // theme is one of W.GB_THEMES; its CSS goes after the base look
-const guestbook = ({ rows, page, pages }, err, theme = 'classic') => bare('Guestbook', `${W.GB_THEMES[theme].css ? `<style>${W.GB_THEMES[theme].css}</style>` : ''}<h1>Sign the guestbook</h1>${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
+const guestbook = (cfg, { rows, page, pages }, err, theme = 'classic') => bare(cfg.BASE_URL, 'Guestbook', `${W.GB_THEMES[theme].css ? `<style>${W.GB_THEMES[theme].css}</style>` : ''}<h1>Sign the guestbook</h1>${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}
 <form method="post" action="/_hw/guestbook${theme === 'classic' ? '' : `?theme=${theme}`}"><label for="n">Name</label><input id="n" name="name" maxlength="40" required>
 <label for="m">Message</label><textarea id="m" name="message" rows="3" maxlength="500" required></textarea>
 <div class="hp" aria-hidden="true"><input name="website" tabindex="-1" autocomplete="off"></div><button>Sign it!</button></form>
