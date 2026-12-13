@@ -1031,14 +1031,14 @@ const upgradeBox = (ctx, u) => {
   const release = u.url ? `<a href="${esc(u.url)}" target="_blank" rel="noopener">${esc(u.latest)}</a>` : esc(u.latest);
   return `<h3>Server version</h3>
 <p>Running <code>${esc(u.current || 'unknown')}</code>. Last checked ${when(u.checkedAt)}.</p>${status}
-${u.behind ? `<p>Release ${release} is out${u.publishedAt ? ` (published ${ago(u.publishedAt)})` : ''}.</p>${u.notes ? `<pre class="scroll">${esc(u.notes)}</pre>` : ''}` : u.latest ? '<p>Up to date.</p>' : '<p>No release found yet.</p>'}
+${u.behind ? `<p>Release ${release} is out${u.publishedAt ? ` (published ${ago(u.publishedAt)})` : ''}.</p>${u.notes ? `<pre class="scroll" tabindex="0" role="region" aria-label="Release notes">${esc(u.notes)}</pre>` : ''}` : u.latest ? '<p>Up to date.</p>' : '<p>No release found yet.</p>'}
 <div>${busy ? '' : btn('check', 'Check now') + (u.behind ? ` ${btn('upgrade', `Back up and upgrade to ${esc(u.latest)}`, 'danger')}` : '')}</div>
-${u.log ? `<details><summary>Output of the last run</summary><pre class="scroll">${esc(u.log)}</pre></details>` : ''}`;
+${u.log ? `<details><summary>Output of the last run</summary><pre class="scroll" tabindex="0" role="region" aria-label="Output of the last run">${esc(u.log)}</pre></details>` : ''}`;
 };
 
 // moderation first: counts, then reports and members on the left, and the tools on the right.
 // "act" on a report or member row reloads with ?site= so every tool below already holds that name.
-const admin = (ctx, m, { q, site, reports, users, signups, stats, log, upgrade, sotw, picks, domains }) => {
+const admin = (ctx, m, { q, banned, site, reports, users, signups, stats, log, upgrade, sotw, picks, domains }) => {
   const act = (name) => `<a href="/admin?site=${encodeURIComponent(name)}${q ? `&amp;q=${encodeURIComponent(q)}` : ''}#act">act</a>`;
   const siteField = (id) => `<label for="${id}">Site name</label><input type="text" id="${id}" name="site" value="${esc(site)}" required>`;
   // Enter in a field submits this first button. The server leaves the form as it is.
@@ -1046,23 +1046,22 @@ const admin = (ctx, m, { q, site, reports, users, signups, stats, log, upgrade, 
   const count = (k, v) => `<div class="meter"><div class="k">${k}</div><div class="v">${v}</div></div>`;
   return layout(ctx, 'Admin', `
 <section class="box"><h2>Admin</h2>${msg(m)}
-<div class="status four">${count('Members', stats.users)}${count('Banned', stats.banned)}${count('Supporters', stats.supporters)}${count('Open reports', stats.open)}</div></section>
+<div class="status four">${count('Members', stats.users)}${count('<a href="/admin?banned=1#members">Banned</a>', stats.banned)}${count('Supporters', stats.supporters)}${count('<a href="#reports">Open reports</a>', stats.open)}</div></section>
 ${domains ? `<section class="box"><h2>Custom domains</h2><div class="status">${count('Pending', domains.counts.pending || 0)}${count('Live', domains.counts.live || 0)}${count('Failing', domains.counts.failing || 0)}</div>
-${domains.failing.length ? `<h3>Failing domains</h3><div class="scroll"><table><tr><th>Domain</th><th>Site</th><th>Last error</th><th>Since</th></tr>${domains.failing.map((f) => `<tr><td>${esc(f.host)}</td><td>${esc(f.username)}</td><td>${esc(f.last_error)}</td><td>${ago(f.failing_since)}</td></tr>`).join('')}</table></div>` : ''}</section>` : ''}
+${domains.failing.length ? `<h3>Failing domains</h3><table class="fit"><tr><th>Domain</th><th>Last error</th><th>Since</th></tr>${domains.failing.map((f) => `<tr><td>${esc(f.host)}<br><small>${esc(f.username)}</small></td><td>${esc(f.last_error)}</td><td>${ago(f.failing_since)}</td></tr>`).join('')}</table>` : ''}</section>` : ''}
 
 <div class="cols"><div>
-<section class="box"><h2>Open reports <small>(${stats.open})</small></h2>
-<div class="scroll"><table><tr><th>When</th><th>Site</th><th>Reason</th><th>Details</th><th>From</th><th>Actions</th></tr>
-${reports.rows.map((r) => `<tr><td>${ago(r.created_at)}</td><td><a href="${esc(ctx.cfg.siteUrl(r.site))}" target="_blank">${esc(r.site)}</a></td><td>${esc(r.reason)}</td><td>${esc(r.details)}</td><td>${esc(r.reporter_email || '')}<br><small>${esc(r.ip)}</small></td>
-<td><div class="acts">${act(r.site)}<form class="inline" method="post" action="/admin/report-close">${csrfField(ctx)}<input type="hidden" name="id" value="${r.id}"><input type="hidden" name="rpage" value="${reports.page}"><button class="link">close</button></form></div></td></tr>`).join('') || '<tr><td colspan="6">Queue is empty.</td></tr>'}</table></div>${pager((n) => `/admin?${q ? `q=${encodeURIComponent(q)}&` : ''}rpage=${n}`, reports.page, reports.pages)}</section>
+<section class="box" id="reports"><h2>Open reports <small>(${stats.open})</small></h2>
+<table class="fit"><tr><th>Site</th><th>Report</th><th>When<br>From</th></tr>
+${reports.rows.map((r) => `<tr><td><a href="${esc(ctx.cfg.siteUrl(r.site))}" target="_blank">${esc(r.site)}</a> <span class="acts">${act(r.site)}<form class="inline" method="post" action="/admin/report-close">${csrfField(ctx)}<input type="hidden" name="id" value="${r.id}"><input type="hidden" name="rpage" value="${reports.page}"><button class="link">close</button></form></span></td><td>${esc(r.reason)}<br>${esc(r.details)}</td><td>${ago(r.created_at)}<br><small>${esc(r.reporter_email || '')}<br>${esc(r.ip)}</small></td></tr>`).join('') || '<tr><td colspan="3">Queue is empty.</td></tr>'}</table>${pager((n) => `/admin?${q ? `q=${encodeURIComponent(q)}&` : ''}rpage=${n}`, reports.page, reports.pages)}</section>
 
-<section class="box"><h2>${q ? `Members matching “${esc(q)}”` : 'Newest members'}</h2>
-<form class="stack" method="get" action="/admin"><label for="q">Find a member by name, email or signup IP</label><div class="row"><input type="search" id="q" name="q" value="${esc(q)}"><button>Search</button></div>${q ? '<p class="note"><a href="/admin">Clear the search</a></p>' : ''}</form>
+<section class="box" id="members"><h2>${banned ? 'Banned members' : 'Newest members'}${q ? ` matching “${esc(q)}”` : ''}</h2>
+<form class="stack" method="get" action="/admin"><label for="q">Find a member by name, email or signup IP</label>${banned ? '<input type="hidden" name="banned" value="1">' : ''}<div class="row"><input type="search" id="q" name="q" value="${esc(q)}"><button>Search</button></div>${q || banned ? `<p class="note"><a href="${banned && q ? '/admin?banned=1' : '/admin'}">${banned && !q ? 'Show all members' : 'Clear the search'}</a></p>` : ''}</form>
 <table class="mt fit"><tr><th>Site</th><th>Joined</th><th>State</th><th class="num">Disk<br>Sent today</th></tr>
 ${users.map((u) => `<tr><td><a href="${esc(ctx.cfg.siteUrl(u.username))}" target="_blank">${esc(u.username)}</a> <small>${act(u.username)}</small><br><small>${esc(u.email)}</small></td><td>${ago(u.created_at)}<br><small>${esc(u.signup_ip)}</small>${u.sameIp ? `<br><small><a href="/admin?q=${encodeURIComponent(u.signup_ip)}">${u.sameIp} other account${u.sameIp === 1 ? '' : 's'} from this IP</a></small>` : ''}</td><td>${u.banned ? 'banned' : u.verified ? 'live' : 'unverified'}${u.admin_hidden ? '<br><small>admin-hidden</small>' : ''}${u.hidden ? '<br><small>hidden by member</small>' : ''}${u.domain && u.domain.state !== 'ended' ? `<br><small>${esc(u.domain.host)} (${u.domain.state})</small>` : ''}${u.until > Date.now() ? `<br><small>supporter to ${date(u.until).slice(0, 10)}${u.stripe_customer_id ? ' (Stripe)' : ''}</small>` : ''}</td><td class="num">${fmtBytes(u.disk)}<br><small>${fmtBytes(u.bandwidth)}</small></td></tr>`).join('') || '<tr><td colspan="4">No members found.</td></tr>'}</table></section>
 
-<section class="box"><h2>Moderation log <small>(last 100)</small></h2><div class="scroll"><table><tr><th>When</th><th>Moderator</th><th>Action</th><th>Site</th><th>Details</th></tr>
-${log.map((l) => `<tr><td>${ago(l.created_at)}</td><td>${esc(l.admin)}</td><td>${esc(l.action)}</td><td>${esc(l.site)}</td><td>${esc(l.detail)}</td></tr>`).join('') || '<tr><td colspan="5">Nothing yet.</td></tr>'}</table></div></section>
+<section class="box"><h2>Moderation log <small>(last 100)</small></h2><table class="fit"><tr><th>Site</th><th>Action</th><th>When<br>Moderator</th></tr>
+${log.map((l) => `<tr><td>${esc(l.site) || '–'}</td><td>${esc(l.action)}<br><small>${esc(l.detail)}</small></td><td>${ago(l.created_at)}<br><small>${esc(l.admin)}</small></td></tr>`).join('') || '<tr><td colspan="3">Nothing yet.</td></tr>'}</table></section>
 </div><div class="side">
 
 <section class="box" id="act"><h2>Act on a site</h2>
@@ -1090,8 +1089,8 @@ The home page shows them while they are listed (not hidden, and past the new-sit
 <form class="stack" method="post" action="/admin/feature">${safeSubmit}${csrfField(ctx)}<label for="fsite">Site name</label><input type="text" id="fsite" name="site" value="${esc(site)}">
 <div class="acts"><button name="action" value="sotw">Make site of the week</button><button name="action" value="pick">Add to staff picks</button><button name="action" value="unpick">Remove from staff picks</button><button name="action" value="unsotw">Clear site of the week</button></div></form></details></section>
 
-<section class="box"><h2>Signups per day</h2><div class="scroll"><table><tr><th>Day (UTC)</th><th>Signups</th></tr>
-${signups.map((d) => `<tr><td>${d.day}</td><td class="num">${d.n}</td></tr>`).join('') || '<tr><td colspan="2">None in the last 14 days.</td></tr>'}</table></div></section>
+<section class="box"><h2>Signups per day</h2><table><tr><th>Day (UTC)</th><th class="num">Signups</th></tr>
+${signups.map((d) => `<tr><td>${d.day}</td><td class="num">${d.n}</td></tr>`).join('') || '<tr><td colspan="2">None in the last 14 days.</td></tr>'}</table></section>
 ${upgrade ? `<section class="box">${upgradeBox(ctx, upgrade)}</section>` : ''}
 </div></div>`);
 };

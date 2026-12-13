@@ -1478,14 +1478,13 @@ const adminLog = (req, action, site, detail = '') => db.prepare('INSERT INTO adm
 const showAdmin = (req, res, m) => {
   const q = String(req.query.q || '').trim().slice(0, 200);
   // instr, not LIKE, so % and _ in the search are plain characters
-  const users = q
-    ? db.prepare(`SELECT * FROM users WHERE instr(lower(username), lower(@q)) OR instr(lower(email), lower(@q)) OR signup_ip = @q
-      ${cfg.CUSTOM_DOMAINS ? "OR id IN (SELECT site_id FROM custom_domains WHERE state != 'ended' AND instr(host, lower(@q)))" : ''} ORDER BY id DESC LIMIT 50`).all({ q })
-    : db.prepare('SELECT * FROM users ORDER BY id DESC LIMIT 50').all();
+  const banned = req.query.banned === '1';
+  const users = db.prepare(`SELECT * FROM users WHERE (@q = '' OR instr(lower(username), lower(@q)) OR instr(lower(email), lower(@q)) OR signup_ip = @q
+    ${cfg.CUSTOM_DOMAINS ? "OR id IN (SELECT site_id FROM custom_domains WHERE state != 'ended' AND instr(host, lower(@q)))" : ''}) AND (@banned = 0 OR banned > 0) ORDER BY id DESC LIMIT 50`).all({ q, banned: banned ? 1 : 0 });
   const open = db.prepare("SELECT COUNT(*) n FROM reports WHERE status = 'open'").get().n;
   const { page, pages } = pageOf(req, open, 'rpage');
   res.send(V.admin(req.ctx, m, {
-    q,
+    q, banned,
     site: String(req.query.site || '').trim().slice(0, 100), // fills the site boxes after "act" on a report or member
     reports: { rows: db.prepare(`SELECT * FROM reports WHERE status = 'open' ORDER BY id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`).all(), page, pages },
     log: db.prepare('SELECT * FROM admin_log ORDER BY id DESC LIMIT 100').all(),

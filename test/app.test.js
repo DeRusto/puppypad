@@ -8,7 +8,7 @@ const request = require('supertest');
 // fresh data folder and config before the app loads
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'puppypad-test-'));
 process.env.BASE_URL = 'http://pad.test';
-process.env.ADMIN_EMAILS = 'boss@example.com';
+process.env.ADMIN_EMAILS = 'boss@example.com,fold@example.com,ban@example.com';
 process.env.SHOT_TOKEN = 'test-shot-token';
 process.env.QUOTA_MB = '1';
 process.env.MAX_FILE_MB = '1';
@@ -952,6 +952,44 @@ test('admin finds members by name, email or signup IP, and shows signups per day
   assert.match(page, new RegExp(`<td>${day(Date.now())}</td><td class="num">\\d+</td>`));
   assert.match(page, new RegExp(`<td>${day(start)}</td><td class="num">1</td>`));
   assert.doesNotMatch(page, new RegExp(`<td>${day(start - 1)}</td>`));
+});
+
+test('admin tables fold to fit their boxes, keep actions beside the site name and right-align number headings', async () => {
+  const { cookie } = await member('foldboss', 'fold@example.com'); // an admin made at signup: logging in again would trip the login limit
+  await member('foldme');
+  db.prepare("INSERT INTO reports (site, reason, details, reporter_email, ip, created_at) VALUES ('foldme', 'Spam', 'buy pills', 'who@example.com', '203.0.113.5', ?)").run(Date.now());
+  db.prepare("INSERT INTO admin_log (admin, action, site, detail, created_at) VALUES ('boss', 'hide', 'foldme', 'odd page', ?)").run(Date.now());
+  const page = (await req('get', '/admin').set('Cookie', cookie)).text;
+  const section = (title) => page.split(`<h2>${title}`)[1].split('</section>')[0];
+  const reports = section('Open reports');
+  assert.match(reports, /<table class="fit">/);
+  // site name, act and close share the first cell, so they stay together when the row wraps
+  assert.match(reports, /<td><a href="[^"]*" target="_blank">foldme<\/a> <span class="acts"><a href="\/admin\?site=foldme#act">act<\/a><form class="inline" method="post" action="\/admin\/report-close">/);
+  assert.match(reports, /Spam<br>buy pills/);
+  assert.match(reports, /<small>who@example\.com<br>203\.0\.113\.5<\/small>/);
+  const log = section('Moderation log');
+  assert.match(log, /<table class="fit">/);
+  assert.match(log, /foldme<\/td>.*hide<br><small>odd page<\/small>.*boss/s);
+  assert.doesNotMatch(page, /class="scroll"><table/);
+  assert.match(section('Signups per day'), /<th class="num">Signups<\/th>/);
+});
+
+test('admin counts link to the open reports and to the banned members', async () => {
+  const { cookie } = await member('banboss', 'ban@example.com');
+  await member('goodpup');
+  await member('badpup');
+  db.prepare("UPDATE users SET banned = 1 WHERE username = 'badpup'").run();
+  const page = (await req('get', '/admin').set('Cookie', cookie)).text;
+  assert.match(page, /<section class="box" id="reports">/);
+  assert.match(page, /<a href="#reports">Open reports<\/a>/);
+  assert.match(page, /<a href="\/admin\?banned=1#members">Banned<\/a>/);
+  assert.match(page, /id="members"/);
+  const banned = (await req('get', '/admin?banned=1').set('Cookie', cookie)).text;
+  assert.match(banned, /Banned members/);
+  assert.match(banned, />badpup<\/a>/);
+  assert.doesNotMatch(banned, />goodpup<\/a>/);
+  // a name search narrows within the banned ones
+  assert.match((await req('get', '/admin?banned=1&q=zzz').set('Cookie', cookie)).text, /No members found/);
 });
 
 test('rename and move files and folders', async () => {
