@@ -81,16 +81,16 @@ const home = (ctx, { sotw, picks, recent, newest, total, supporters = 0 }) => la
 <div class="cta"><a class="btn big" href="/signup">Claim your pad</a><a href="/random">or fetch a random pad first</a></div>
 <ul class="stamps"><li class="stamp">${ctx.cfg.QUOTA_MB} MB free</li><li class="stamp">Live preview editor</li><li class="stamp">Hit counter</li><li class="stamp">Guestbook</li><li class="stamp">No algorithm</li></ul>
 <p class="note">${total} pad${total === 1 ? '' : 's'} in use so far${supporters ? `, kept running by ${supporters} supporter${supporters === 1 ? '' : 's'} (<a href="${ctx.user ? '/dashboard/support' : '/support'}">chip in</a>)` : ''}</p></div>
-<img class="wave" src="/img/pup-hero.webp" alt="Cartoon puppy waving from a puppy pad" width="180" height="143"></section>
+<img class="wave" src="/img/pup-hero-180.webp" srcset="/img/pup-hero-180.webp 180w, /img/pup-hero-360.webp 360w" sizes="180px" alt="Cartoon puppy waving from a puppy pad" width="180" height="143"></section>
 ${sotw ? `<section class="box"><h2>Site of the week</h2><div class="sotw">${shotImg(ctx, sotw, ctx.cfg.siteUrl(sotw.username))}<div>
 <h3><a href="${esc(ctx.cfg.siteUrl(sotw.username))}">${nameTag(ctx, sotw.username)}</a> <a href="/site/${esc(sotw.username)}" class="t">[profile]</a></h3>
 ${sotw.tagline ? `<p>${esc(sotw.tagline)}</p>` : ''}${sotw.tags ? `<p class="t">${tagLinks(sotw.tags)}</p>` : ''}
 <p class="note">${sotw.followers} follower${sotw.followers === 1 ? '' : 's'} | ${sotw.hits} hits</p></div></div></section>` : ''}
 ${picks.length ? `<section class="box split"><div><h2>Staff picks</h2>${cards(ctx, picks)}</div><img src="/img/pup-coder.webp" alt="Cartoon puppy typing code on a retro computer" width="180" height="120" loading="lazy"></section>` : ''}
 <section class="box split"><div><h2>Fresh accidents <small>(recently updated)</small></h2>${cards(ctx, recent)}<p class="mt"><a href="/browse">See them all in the dog park &gt;&gt;</a></p></div>
-<img src="/img/pup-accident.webp" alt="Cartoon puppy looking sheepish next to a puddle on its pad" width="180" height="116" loading="lazy"></section>
+<img src="/img/pup-accident-180.webp" srcset="/img/pup-accident-180.webp 180w, /img/pup-accident-360.webp 360w" sizes="180px" alt="Cartoon puppy looking sheepish next to a puddle on its pad" width="180" height="116" loading="lazy"></section>
 <section class="box split"><div><h2>New puppies <small>(just joined)</small></h2>${siteList(ctx, newest)}</div>
-<img src="/img/pup-guestbook.webp" alt="Cartoon puppy with a pencil next to an open guestbook" width="180" height="114" loading="lazy"></section>`, {
+<img src="/img/pup-guestbook-180.webp" srcset="/img/pup-guestbook-180.webp 180w, /img/pup-guestbook-360.webp 360w" sizes="180px" alt="Cartoon puppy with a pencil next to an open guestbook" width="180" height="114" loading="lazy"></section>`, {
   fullTitle: `${ctx.cfg.SITE_NAME} \u2014 Free Homepages | Make Your Own Website, Old-Web Style`,
   description: `${ctx.cfg.SITE_NAME} is a free homepage host. Get yourname.${ctx.cfg.BASE_HOST}, ${ctx.cfg.QUOTA_MB} MB, a built-in editor, guestbook and hit counter. No templates, no algorithm \u2014 write your own HTML. Accidents welcome.`,
   path: '/',
