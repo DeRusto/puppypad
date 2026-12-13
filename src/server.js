@@ -1117,10 +1117,15 @@ main.post('/dashboard/domain/remove', auth, (req, res) => {
   if (domains.remove(req.ctx.user) && c.state !== 'ended') return domainBack(res, 'ok', `Removed ${c.host}. Your site is back at its own address.`);
   res.redirect('/dashboard');
 });
+// the two hide flags are independent: the member's toggle never lifts a moderator hide, so the feedback says which one still holds
+const memberHideNotice = (hide, modHidden) => {
+  if (hide) return 'Your site is hidden from browsing.';
+  return modHidden ? 'Your site is still hidden from browsing by a moderator.' : 'Your site is back in the listings.';
+};
 main.post('/dashboard/hidden', auth, canEdit, (req, res) => {
   const hide = req.body.hidden === '1';
   db.prepare('UPDATE users SET hidden = ? WHERE id = ?').run(hide ? 1 : 0, req.ctx.user.id);
-  res.redirect(`/dashboard?ok=${encodeURIComponent(hide ? 'Your site is hidden from browsing.' : 'Your site is back in the listings.')}`);
+  res.redirect(`/dashboard?ok=${encodeURIComponent(memberHideNotice(hide, !!req.ctx.user.admin_hidden))}`);
 });
 main.get('/dashboard/guestbook', auth, (req, res) => res.send(V.guestbookAdmin(req.ctx, null, guestbook.page(req.ctx.user, req.query.page, { all: true }), guestbook.blocked(req.ctx.user))));
 // an entry's buttons send the page they were on, so the owner lands back there
@@ -1565,6 +1570,10 @@ main.post('/admin/card-clear', auth, adminOnly, (req, res) => {
 });
 // a moderator hide is separate from the member's own dashboard toggle, so the member can't undo it;
 // the site stays reachable by address and profile, off every listing, and asks not to be indexed
+const adminHideNotice = (name, hide, memberHidden) => {
+  if (hide) return `${name} is hidden from browsing.`;
+  return memberHidden ? `${name} is no longer hidden by a moderator, but the member still has it hidden from browsing.` : `${name} is back in the listings.`;
+};
 main.post('/admin/hide', auth, adminOnly, (req, res) => {
   const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());
   if (!target) return showAdmin(req, res, { err: 'No site with that name.' });
@@ -1576,7 +1585,7 @@ main.post('/admin/hide', auth, adminOnly, (req, res) => {
     db.prepare('UPDATE users SET admin_hidden = ?, admin_hide_reason = ? WHERE id = ?').run(hide ? 1 : 0, hide ? reason : '', target.id);
     adminLog(req, hide ? 'hide' : 'unhide', target.username, reason);
   })();
-  showAdmin(req, res, { ok: hide ? `${target.username} is hidden from browsing.` : `${target.username} is back in the listings.` });
+  showAdmin(req, res, { ok: adminHideNotice(target.username, hide, !!target.hidden) });
 });
 main.post('/admin/ban', auth, adminOnly, async (req, res) => {
   const target = q.userByName.get(String(req.body.site || '').trim().toLowerCase());

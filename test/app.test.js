@@ -816,15 +816,28 @@ test('admin actions land in the moderation log', async () => {
   const back = await req('post', '/login').type('form').send({ username: 'logged', password: 'longpassword1' });
   logged.cookie = back.headers['set-cookie'][0].split(';')[0];
   logged.csrf = (await req('get', '/dashboard').set('Cookie', logged.cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
-  await req('post', '/dashboard/hidden').set('Cookie', logged.cookie).type('form').send({ _csrf: logged.csrf, hidden: '0' });
+  // the member's toggle never lifts a moderator hide, and the reply says the hide still holds
+  const memberToggle = async (hidden) => decodeURIComponent((await req('post', '/dashboard/hidden').set('Cookie', logged.cookie).type('form').send({ _csrf: logged.csrf, hidden })).headers.location);
+  assert.match(await memberToggle('0'), /Your site is still hidden from browsing by a moderator\./);
   assert.doesNotMatch((await req('get', '/browse')).text, /logged/);
   assert.match((await req('get', '/dashboard').set('Cookie', logged.cookie)).text, /A moderator hid your site from browsing: gray-area game embed/);
-  assert.match((await post('/admin/hide', { site: 'logged', action: 'unhide' })).text, /back in the listings/);
+  // the moderator lifts while the member still hides: the reply must not claim it is listed
+  assert.match(await memberToggle('1'), /Your site is hidden from browsing\./);
+  const modUnhideWhileMemberHides = (await post('/admin/hide', { site: 'logged', action: 'unhide' })).text;
+  assert.match(modUnhideWhileMemberHides, /logged is no longer hidden by a moderator, but the member still has it hidden from browsing\./);
+  assert.doesNotMatch(modUnhideWhileMemberHides, /back in the listings/);
+  assert.doesNotMatch((await req('get', '/browse')).text, /logged/);
+  // with the member's own hide lifted too, the site is back in the listings
+  assert.match(await memberToggle('0'), /Your site is back in the listings\./);
+  assert.match((await req('get', '/browse')).text, /logged/);
+  // the moderator hides and lifts again while the member shows it: the plain case says back in the listings
+  assert.match((await post('/admin/hide', { site: 'logged', action: 'hide', reason: 'gray-area game embed' })).text, /hidden from browsing/);
+  assert.match((await post('/admin/hide', { site: 'logged', action: 'unhide' })).text, /logged is back in the listings\./);
   assert.match((await req('get', '/browse')).text, /logged/);
   assert.equal((await req('get', '/', 'logged.pad.test')).headers['x-robots-tag'], undefined);
   await post('/admin/ban', { site: 'logged', action: 'delete', reason: 'repeat spam' });
   const rows = db.prepare("SELECT admin, action, detail FROM admin_log WHERE site = 'logged' ORDER BY id").all();
-  assert.deepEqual(rows.map((r) => [r.admin, r.action]), [['boss', 'close report'], ['boss', 'take down'], ['boss', 'restore'], ['boss', 'hide'], ['boss', 'unhide'], ['boss', 'delete']]);
+  assert.deepEqual(rows.map((r) => [r.admin, r.action]), [['boss', 'close report'], ['boss', 'take down'], ['boss', 'restore'], ['boss', 'hide'], ['boss', 'unhide'], ['boss', 'hide'], ['boss', 'unhide'], ['boss', 'delete']]);
   assert.equal(rows[0].detail, 'Spam: buy pills');
   assert.equal(rows[1].detail, 'spam pages');
   assert.equal(rows[3].detail, 'gray-area game embed');
