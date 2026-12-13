@@ -56,6 +56,7 @@ async function listFiles(dir) {
 // What a browser reads as markup, in one pass over a page: comments and the contents of raw-text and inert elements are
 // skipped, and each real start tag is returned with its attributes. Names are lower-cased, a repeated attribute keeps
 // its first value (as the browser does). Nothing is fetched or run.
+// shortcut: not a full HTML tokenizer (no `--!>` comment ends, no nested <template>); enough to keep inert text out of the link check.
 const HTML_TOKEN = /<!--[\s\S]*?(?:-->|$)|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
 const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
 const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
