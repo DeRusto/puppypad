@@ -1043,10 +1043,13 @@ ${u.log ? `<details><summary>Output of the last run</summary><pre class="scroll"
 };
 
 // moderation first: counts, then reports and members on the left, and the tools on the right.
-// "act" on a report or member row reloads with ?site= so every tool below already holds that name; a report whose
-// own Site is gone (r.live null) shows its old name as text, with no link or act that would reach a new owner.
+// "act" reloads with ?site= so every tool below holds that name. Unassigned reports show their name as text
+// and can be closed without acting on the Site that currently has the name.
 const admin = (ctx, m, { q, banned, site, reports, users, signups, stats, log, upgrade, sotw, picks, domains }) => {
   const act = (name) => `<a href="/admin?site=${encodeURIComponent(name)}${q ? `&amp;q=${encodeURIComponent(q)}` : ''}#act">act</a>`;
+  const reportSite = (r) => r.live
+    ? `<a href="${esc(ctx.cfg.siteUrl(r.live))}" target="_blank">${esc(r.live)}</a>`
+    : `${esc(r.site)} <small>(${r.site_id == null ? 'unassigned' : 'deleted'})</small>`;
   const siteField = (id) => `<label for="${id}">Site name</label><input type="text" id="${id}" name="site" value="${esc(site)}" required>`;
   // Enter in a field submits this first button. The server leaves the form as it is.
   const safeSubmit = '<span hidden><button type="submit" name="action" value=""></button></span>';
@@ -1060,7 +1063,7 @@ ${domains.failing.length ? `<h3>Failing domains</h3><table class="fit"><tr><th>D
 <div class="cols"><div>
 <section class="box" id="reports"><h2>Open reports <small>(${stats.open})</small></h2>
 <table class="fit"><tr><th>Site</th><th>Report</th><th>When<br>From</th></tr>
-${reports.rows.map((r) => `<tr><td>${r.live ? `<a href="${esc(ctx.cfg.siteUrl(r.live))}" target="_blank">${esc(r.live)}</a>` : `${esc(r.site)} <small>(deleted)</small>`} <span class="acts">${r.live ? act(r.live) : ''}<form class="inline" method="post" action="/admin/report-close">${csrfField(ctx)}<input type="hidden" name="id" value="${r.id}"><input type="hidden" name="rpage" value="${reports.page}"><button class="link">close</button></form></span></td><td>${esc(r.reason)}<br>${esc(r.details)}</td><td>${ago(r.created_at)}<br><small>${esc(r.reporter_email || '')}<br>${esc(r.ip)}</small></td></tr>`).join('') || '<tr><td colspan="3">Queue is empty.</td></tr>'}</table>${pager((n) => `/admin?${q ? `q=${encodeURIComponent(q)}&` : ''}rpage=${n}`, reports.page, reports.pages)}</section>
+${reports.rows.map((r) => `<tr><td>${reportSite(r)} <span class="acts">${r.live ? act(r.live) : ''}<form class="inline" method="post" action="/admin/report-close">${csrfField(ctx)}<input type="hidden" name="id" value="${r.id}"><input type="hidden" name="rpage" value="${reports.page}"><button class="link">close</button></form></span></td><td>${esc(r.reason)}<br>${esc(r.details)}</td><td>${ago(r.created_at)}<br><small>${esc(r.reporter_email || '')}<br>${esc(r.ip)}</small></td></tr>`).join('') || '<tr><td colspan="3">Queue is empty.</td></tr>'}</table>${pager((n) => `/admin?${q ? `q=${encodeURIComponent(q)}&` : ''}rpage=${n}`, reports.page, reports.pages)}</section>
 
 <section class="box" id="members"><h2>${banned ? 'Banned members' : 'Newest members'}${q ? ` matching “${esc(q)}”` : ''}</h2>
 <form class="stack" method="get" action="/admin"><label for="q">Find a member by name, email or signup IP</label>${banned ? '<input type="hidden" name="banned" value="1">' : ''}<div class="row"><input type="search" id="q" name="q" value="${esc(q)}"><button>Search</button></div>${q || banned ? `<p class="note"><a href="${banned && q ? '/admin?banned=1' : '/admin'}">${banned && !q ? 'Show all members' : 'Clear the search'}</a></p>` : ''}</form>
