@@ -305,6 +305,14 @@ test('brokenLinks skips assets in an outer template after a nested one, and stil
   assert.deepEqual(broken, ['outside.png']);
 });
 
+test('brokenLinks: template-like text in a comment or script inside a template does not move its end', async () => {
+  const site = await newSite();
+  files.write(site, 'a.html', '<template><!-- <template> --><img src="in-a.png"></template><img src="out-a.png">');
+  files.write(site, 'b.html', '<template><script>x = "</template>"</script><img src="in-b.png"></template><img src="out-b.png">');
+  const broken = (await files.brokenLinks(site)).map((b) => b.link);
+  assert.deepEqual(broken, ['out-a.png', 'out-b.png']);
+});
+
 test('brokenLinks: a commented-out <base> changes nothing, and an unterminated comment or script runs to the end of the page', async () => {
   const site = await newSite();
   files.write(site, 'pics/cat.png', 'x');

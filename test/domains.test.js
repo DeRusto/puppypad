@@ -240,6 +240,18 @@ test('a verified claim whose TXT record vanished before going live ends as dns_f
   assert.equal(after.last_error, 'TXT record not found');
 });
 
+test('a verified claim whose DNS recovered but whose HTTPS keeps failing ends as uncertified, not dns_failed', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  await domains.housekeeping(); // DNS failure recorded
+  point(c); // records back
+  set(c, { checked_at: Date.now() - 2 * 3600e3 });
+  await domains.housekeeping(); // DNS passes, HTTPS still fails
+  set(c, { created_at: Date.now() - 8 * DAY });
+  await domains.housekeeping();
+  assert.equal(domains.claimOf(s).end_reason, 'uncertified');
+});
+
 test('a pending claim not live after 7 days expires; a failing one ends after 30 days', async () => {
   const s = site();
   const c = claim(s);

@@ -61,6 +61,25 @@ async function listFiles(dir) {
 const HTML_TOKEN = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
 const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
 const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
+// Where the contents of an inert element end (the start of its closing tag, or the end of the page). A template can
+// nest, so its closing tag is the one matching its depth; tag-like text in comments and in the raw text of an
+// element inside it doesn't count.
+function inertEnd(html, tag, from) {
+  const edge = tag === 'template'
+    ? /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)/gi
+    : new RegExp(`</${tag}[\\s/>]`, 'ig');
+  edge.lastIndex = from;
+  let depth = 1;
+  for (let e; (e = edge.exec(html));) {
+    if (tag !== 'template') return e.index;
+    const name = e[2]?.toLowerCase();
+    if (!name) continue; // a comment
+    if (name === 'template') depth += e[1] ? -1 : 1;
+    else if (!e[1] && INERT_ELEMENTS.has(name)) edge.lastIndex = inertEnd(html, name, edge.lastIndex);
+    if (!depth) return e.index;
+  }
+  return html.length;
+}
 function* htmlTags(html) {
   HTML_TOKEN.lastIndex = 0;
   for (let m; (m = HTML_TOKEN.exec(html));) {
@@ -70,17 +89,7 @@ function* htmlTags(html) {
     for (const a of m[2].matchAll(HTML_ATTR)) attrs[a[1].toLowerCase()] ??= (a[2] ?? a[3] ?? a[4] ?? '');
     yield { tag, attrs };
     if (INERT_ELEMENTS.has(tag)) { // its contents are text up to the closing tag, or the end of the page
-      // a template can nest: its contents run to the closing tag that matches this one
-      const edge = new RegExp(`<(/?)${tag}[\\s/>]`, 'ig');
-      edge.lastIndex = HTML_TOKEN.lastIndex;
-      let depth = 1;
-      let end = html.length;
-      for (let e; (e = edge.exec(html));) {
-        if (e[1]) depth--;
-        else if (tag === 'template') depth++;
-        if (!depth) { end = e.index; break; }
-      }
-      HTML_TOKEN.lastIndex = end;
+      HTML_TOKEN.lastIndex = inertEnd(html, tag, HTML_TOKEN.lastIndex);
     }
   }
 }

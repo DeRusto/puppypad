@@ -127,8 +127,8 @@ function createDomains({ cfg, logins, sendMail, net }) {
     const p = await checkDns(c, mine);
     const cur = byId.get(c.id);
     if (cur?.state !== 'verified' || p.deferred) return;
-    if (p.error) return void update(c, { ...dnsFields(p, cur), checked_at: Date.now() });
-    await goLive(c);
+    update(c, { ...dnsFields(p, cur), checked_at: Date.now() }); // DNS passing is recorded too, so a failed HTTPS try later isn't blamed on old DNS flags
+    if (!p.error) await goLive(c);
   }
 
   // a pending claim: both proofs pass -> verified, taking over a failing holder; the first to verify wins
