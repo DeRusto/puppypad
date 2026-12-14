@@ -13,7 +13,7 @@ db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, -- never reused: see neverReuseUserIds below
   username TEXT NOT NULL UNIQUE,
   email TEXT NOT NULL UNIQUE,
   pw_hash TEXT NOT NULL,
@@ -201,5 +201,36 @@ if (!db.prepare('PRAGMA table_info(guestbook)').all().some((c) => c.name === 'ap
 if (!db.prepare('PRAGMA table_info(released_names)').all().some((c) => c.name === 'user_id')) db.exec('ALTER TABLE released_names ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL');
 // the files an update changed, newest first, one per line
 if (!db.prepare('PRAGMA table_info(events)').all().some((c) => c.name === 'files')) db.exec("ALTER TABLE events ADD COLUMN files TEXT NOT NULL DEFAULT ''");
+
+// users.id is never handed out twice, so a request still waiting on Stripe for a deleted login, or a late Stripe event,
+// can't land on a new login that took its id. Databases made before had a plain INTEGER PRIMARY KEY, which SQLite
+// reuses (max(id) + 1), and SQLite can't add AUTOINCREMENT in place, so the table is rebuilt once, with SQLite's own
+// steps (sqlite.org/lang_altertable.html#otheralter): the same definition with AUTOINCREMENT, every row with its id,
+// its indexes, and the rows in other tables that point at it, untouched. Copying the rows sets the counter to the
+// highest id. Older releases run fine on the rebuilt table, so a downgrade needs no step in src/schema.js.
+function neverReuseUserIds() {
+  const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
+  if (/\bAUTOINCREMENT\b/i.test(sql)) return;
+  const rebuilt = sql.replace(/^CREATE TABLE\s+("?)users\1\s*\(/i, 'CREATE TABLE users_rebuilt (').replace(/\bid INTEGER PRIMARY KEY\b/i, 'id INTEGER PRIMARY KEY AUTOINCREMENT');
+  if (!rebuilt.startsWith('CREATE TABLE users_rebuilt (') || !/AUTOINCREMENT/.test(rebuilt)) throw new Error(`users table not understood, not rebuilt: ${sql}`);
+  const extras = db.prepare("SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = 'users' AND sql IS NOT NULL").all().map((r) => r.sql);
+  // off for the rebuild: with it on, dropping the old table would delete every row that points at a user.
+  // SQLite only honours the switch outside a transaction
+  db.pragma('foreign_keys = OFF');
+  try {
+    db.transaction(() => {
+      db.exec(rebuilt);
+      db.exec('INSERT INTO users_rebuilt SELECT * FROM users');
+      db.exec('DROP TABLE users');
+      db.exec('ALTER TABLE users_rebuilt RENAME TO users');
+      for (const s of extras) db.exec(s);
+      const broken = db.pragma('foreign_key_check');
+      if (broken.length) throw new Error(`users rebuild would break ${broken.length} references; rolled back`);
+    })();
+  } finally {
+    db.pragma('foreign_keys = ON');
+  }
+}
+neverReuseUserIds();
 
 module.exports = { db, DATA_DIR, SITES_DIR, SHOTS_DIR };

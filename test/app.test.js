@@ -8,7 +8,7 @@ const request = require('supertest');
 // fresh data folder and config before the app loads
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'puppypad-test-'));
 process.env.BASE_URL = 'http://pad.test';
-process.env.ADMIN_EMAILS = 'boss@example.com,fold@example.com,ban@example.com';
+process.env.ADMIN_EMAILS = 'boss@example.com,fold@example.com,ban@example.com,delboss@example.com';
 process.env.SHOT_TOKEN = 'test-shot-token';
 process.env.QUOTA_MB = '1';
 process.env.MAX_FILE_MB = '1';
@@ -3289,4 +3289,50 @@ test('with CUSTOM_DOMAINS off, custom domains show nowhere and Caddy is refused 
   assert.doesNotMatch((await req('get', '/admin?q=nodomain').set('Cookie', boss.cookie)).text, /off\.example/);
   assert.doesNotMatch((await req('get', '/admin?q=off.example').set('Cookie', boss.cookie)).text, /nodomain/);
   assert.equal((await req('get', '/internal/tls-check?domain=off.example', 'app')).status, 404);
+});
+
+// Stripe answers this list only after release(): a request inside it is paused mid-await, as a slow Stripe would leave it
+function pauseList(obj, fn) {
+  const orig = obj[fn];
+  let reached;
+  const paused = new Promise((resolve) => { reached = resolve; });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  obj[fn] = (...a) => {
+    obj[fn] = orig; // only the first call waits
+    const page = orig(...a);
+    return { async *[Symbol.asyncIterator]() { reached(); await gate; yield* page; } };
+  };
+  return { paused, release };
+}
+
+test('an admin delete paused on Stripe while a retry finishes it never deletes the next login, even one with the same id', async () => {
+  const admin = await member('delboss', 'delboss@example.com');
+  const post = (body) => req('post', '/admin/ban').set('Cookie', admin.cookie).type('form').send({ _csrf: admin.csrf, ...body });
+  const userNamed = (name) => db.prepare('SELECT * FROM users WHERE username = ?').get(name);
+  // reuse: how the next login gets the deleted one's id. signup is a real one; forced stands in for a database that reuses ids
+  for (const [doomed, reuse] of [['doomed1', 'signup'], ['doomed2', 'forced']]) {
+    await member(doomed);
+    db.prepare("UPDATE users SET stripe_customer_id = ? WHERE username = ?").run(`cus_${doomed}`, doomed);
+    const old = userNamed(doomed);
+    const deletion = { site: doomed, action: 'delete', reason: 'spam', confirmation: doomed };
+    const stripeWait = pauseList(stripe.checkout.sessions, 'list');
+    const newcomer = `${doomed}-next`;
+    let next;
+    const race = async () => {
+      await stripeWait.paused;
+      // the admin retries; it finishes while the first request still waits on Stripe
+      assert.match((await post(deletion)).text, new RegExp(`Deleted ${doomed} and all its files`));
+      if (reuse === 'signup') await member(newcomer);
+      else db.prepare("INSERT INTO users (id, username, email, pw_hash, verified, created_at, updated_at) VALUES (?, ?, ?, 'h', 1, ?, ?)").run(old.id, newcomer, `${newcomer}@example.com`, Date.now(), Date.now());
+      next = userNamed(newcomer);
+      if (reuse === 'signup') assert.ok(next.id > old.id, `a new signup never takes the deleted id ${old.id} (got ${next.id})`);
+      else assert.equal(next.id, old.id);
+    };
+    const first = post(deletion).then((r) => r);
+    try { await race(); } finally { stripeWait.release(); }
+    assert.match((await first).text, new RegExp(`${doomed} is already deleted`));
+    assert.deepEqual(userNamed(newcomer), next, `${reuse}: the new login is untouched`);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log WHERE action = 'delete' AND site = ?").get(doomed).n, 1);
+  }
 });

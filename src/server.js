@@ -1317,7 +1317,8 @@ main.post('/dashboard/support', auth, requireCsrf, async (req, res) => {
   if (await supportLimited(req, res)) return;
   try {
     const go = await billing.checkout(req.ctx.login, req.body.plan);
-    if (!req.session.current({ takenDown: true })) return res.redirect('/login'); // signed out while Stripe answered (a take-down ends every session too)
+    // signed out while Stripe answered (a take-down ends every session too), or the login was deleted meanwhile
+    if (go.gone || !req.session.current({ takenDown: true })) return res.redirect('/login');
     if (go.already) return supportPage(req, res, { err: 'You already support us. Manage it with the billing button below.' }, 409);
     res.redirect(303, go.url);
   } catch (e) {
@@ -1624,7 +1625,8 @@ main.post('/admin/ban', auth, adminOnly, async (req, res) => {
     }
     if (billing && !(await billing.cancel(target))) return showAdmin(req, res, { err: `Stripe could not be reached to cancel ${target.username}'s supporter payments, so nothing was deleted.` });
     // the rows and the log entry commit together; the files go only after both have
-    logins.remove(target, { inTransaction: (u) => adminLog(req, 'delete', u.username, reason) });
+    // Stripe took a while: an earlier click may have deleted it meanwhile, and then nothing more happens, not even a log entry
+    if (!logins.remove(target, { inTransaction: (u) => adminLog(req, 'delete', u.username, reason) })) return showAdmin(req, res, { ok: `${target.username} is already deleted.` });
     return showAdmin(req, res, { ok: `Deleted ${target.username} and all its files.` });
   }
   // the state change and its log entry commit together, so no take-down or restore goes unrecorded;
