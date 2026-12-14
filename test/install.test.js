@@ -133,6 +133,47 @@ test('backup: SITES_SEPARATE_MOUNT=1 leaves data/sites out and keeps the earlier
   assert.equal(s.read('backups/latest/shots/pup.jpg'), 'shot2');
 });
 
+// Run the same copy command an operator uses, against real files and real rsync.
+const restoreCopy = fs.readFileSync(path.join(REPO, 'README.md'), 'utf8')
+  .split('## Backups\n')[1].split('\n## ')[0].match(/```sh\n([\s\S]+?)\n```/)[1];
+
+for (const { name, backupHasSites, flagInEnv, flagInDotenv } of [
+  { name: 'a backup without sites leaves separate site files intact', flagInEnv: true },
+  { name: 'a stale backup leaves separate site files intact', backupHasSites: true, flagInDotenv: true },
+  { name: 'a single-disk restore replaces site files from the backup', backupHasSites: true },
+]) {
+  test(`restore: ${name}`, (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'puppypad-restore-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const write = (file, contents) => {
+      const absolute = path.join(root, file);
+      fs.mkdirSync(path.dirname(absolute), { recursive: true });
+      fs.writeFileSync(absolute, contents);
+    };
+    const read = (file) => {
+      const absolute = path.join(root, file);
+      return fs.existsSync(absolute) ? fs.readFileSync(absolute, 'utf8') : null;
+    };
+    write('backups/latest/backup.db', 'database from backup');
+    if (backupHasSites) write('backups/latest/sites/pup/index.html', 'old backup');
+    write('data/sites/pup/index.html', 'newer live content');
+    write('data/sites/pup/new.html', 'only on the live site');
+    write('data/obsolete.txt', 'absent from backup');
+    if (flagInDotenv) write('.env', 'SITES_SEPARATE_MOUNT="1"\n');
+
+    const env = { ...process.env };
+    delete env.SITES_SEPARATE_MOUNT;
+    if (flagInEnv) env.SITES_SEPARATE_MOUNT = '1';
+    const result = spawnSync('sh', ['-ec', restoreCopy], { cwd: root, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(read('data/backup.db'), 'database from backup');
+    assert.equal(read('data/obsolete.txt'), null);
+    const separate = flagInEnv || flagInDotenv;
+    assert.equal(read('data/sites/pup/index.html'), separate ? 'newer live content' : 'old backup');
+    assert.equal(read('data/sites/pup/new.html'), separate ? 'only on the live site' : null);
+  });
+}
+
 test('installer: an upgrade that does not come up puts every file and .env value back; backups ride through', () => {
   const s = sandbox();
   s.release('v0.0.1');
