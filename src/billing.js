@@ -86,8 +86,9 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
   // shortcut: the queue is per process, which covers the single app container; use Stripe idempotency keys if the app ever runs as several
   const queues = keyedQueue(); // by login id; a failed checkout still lets the next one go
   function checkout(site, plan) {
-    const id = logins.loginOf(site).id;
-    return queues.run(id, () => checkoutNow(id, plan));
+    const login = logins.loginOf(site); // none when an extra site's login was deleted meanwhile
+    if (!login) return Promise.resolve({ gone: true });
+    return queues.run(login.id, () => checkoutNow(login.id, plan));
   }
   async function checkoutNow(id, plan) {
     let login = byId.get(id); // as the checkout before it left it

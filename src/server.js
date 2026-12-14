@@ -1285,7 +1285,8 @@ main.post('/dashboard/delete-account', auth, async (req, res) => {
   if (!(await confirmed(req, res, 'delete', (err, code) => showDashboard(req, res, { err }, code), 'Wrong password. Nothing was deleted.'))) return;
   if (!isLogin(req.ctx.user)) { // an extra site goes alone, and the session moves back to the login
     sessions.move(req.session, loginOf(req.ctx.user).id);
-    logins.remove(req.ctx.user);
+    // renamed or deleted elsewhere while the password was checked: nothing was deleted, so don't say it was
+    if (!logins.remove(req.ctx.user)) return res.redirect(`/dashboard?err=${encodeURIComponent(`${req.ctx.user.username} changed while you confirmed, so nothing was deleted.`)}`);
     return res.redirect(`/dashboard?ok=${encodeURIComponent(`Deleted ${req.ctx.user.username} and its files.`)}`);
   }
   if (billing && !(await billing.cancel(req.ctx.user))) return showDashboard(req, res, { err: 'Stripe could not be reached to cancel your supporter payments, so nothing was deleted. Try again in a little while.' }, 502);
@@ -1626,7 +1627,7 @@ main.post('/admin/ban', auth, adminOnly, async (req, res) => {
     if (billing && !(await billing.cancel(target))) return showAdmin(req, res, { err: `Stripe could not be reached to cancel ${target.username}'s supporter payments, so nothing was deleted.` });
     // the rows and the log entry commit together; the files go only after both have
     // Stripe took a while: an earlier click may have deleted it meanwhile, and then nothing more happens, not even a log entry
-    if (!logins.remove(target, { inTransaction: (u) => adminLog(req, 'delete', u.username, reason) })) return showAdmin(req, res, { ok: `${target.username} is already deleted.` });
+    if (!logins.remove(target, { inTransaction: (u) => adminLog(req, 'delete', u.username, reason) })) return showAdmin(req, res, { ok: `${target.username} is already deleted or was renamed, so nothing more was deleted.` });
     return showAdmin(req, res, { ok: `Deleted ${target.username} and all its files.` });
   }
   // the state change and its log entry commit together, so no take-down or restore goes unrecorded;

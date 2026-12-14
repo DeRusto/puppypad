@@ -3331,7 +3331,7 @@ test('an admin delete paused on Stripe while a retry finishes it never deletes t
     };
     const first = post(deletion).then((r) => r);
     try { await race(); } finally { stripeWait.release(); }
-    assert.match((await first).text, new RegExp(`${doomed} is already deleted`));
+    assert.match((await first).text, new RegExp(`${doomed} is already deleted or was renamed`));
     assert.deepEqual(userNamed(newcomer), next, `${reuse}: the new login is untouched`);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log WHERE action = 'delete' AND site = ?").get(doomed).n, 1);
   }

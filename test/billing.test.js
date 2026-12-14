@@ -457,3 +457,12 @@ test('checkout: a login deleted while Stripe makes its customer never hands that
   // nothing after the customer: no subscription lookup or Checkout for the new login on the old one's behalf
   assert.equal(stripe.calls.length, 1);
 });
+
+test('checkout from an extra site whose login was deleted meanwhile is gone, not a Stripe failure', async () => {
+  const stripe = fakeStripe();
+  const login = add();
+  const site = add({ login_id: login.id });
+  db.prepare('DELETE FROM users WHERE id = ?').run(login.id); // its extra sites go with it, but the request still holds the row
+  assert.deepEqual(await make(stripe).checkout(site, 'monthly'), { gone: true });
+  assert.equal(stripe.calls.length, 0);
+});
