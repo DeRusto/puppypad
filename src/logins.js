@@ -12,9 +12,9 @@ const WITH_LOGIN = 2;
 
 // cfg for the admin list and limits; removeSite(site) deletes a site's folder, screenshot and history (Site files);
 // dropShot(site) deletes its screenshot; holdName(name) holds a deleted Site's name (src/names.js);
-// closeReports(site) closes every report on a Site taken down (src/reports.js); the server passes its reports module's,
-// the default is a plain one so the module works on its own, as in its tests
-function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = createReports().closeFor }) {
+// closeReports(site) closes every report on a Site taken down and orphanReports(sites) the open ones on Sites deleted
+// (src/reports.js); the server passes its reports module's, the default is a plain one so the module works on its own
+function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = createReports().closeFor, orphanReports = createReports().orphan }) {
   const byId = db.prepare('SELECT * FROM users WHERE id = ?');
   const idOf = (site) => site.login_id || site.id;
   const loginOf = (site) => (site.login_id ? byId.get(site.login_id) : site);
@@ -52,6 +52,7 @@ function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = crea
       if (!db.prepare('SELECT 1 FROM users WHERE id = ? AND created_at = ? AND username = ?').get(site.id, site.created_at, site.username)) return null;
       const sites = db.prepare('SELECT * FROM users WHERE login_id = ?').all(site.id);
       if (hold) for (const s of sites) holdName(s.username);
+      orphanReports([...sites, site]);
       db.prepare('DELETE FROM users WHERE id = ?').run(site.id);
       if (hold && site.verified) holdName(site.username);
       if (inTransaction) inTransaction(site);

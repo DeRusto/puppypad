@@ -563,8 +563,8 @@ test('housekeeping erases report and guestbook IPs after 90 days', () => {
   const old = Date.now() - 91 * 86400000;
   const owner = db.prepare("INSERT INTO users (username, email, pw_hash, verified, created_at, updated_at) VALUES ('iptest', 'iptest@example.com', 'x', 1, ?, ?)").run(old, old).lastInsertRowid;
   const gbOld = db.prepare("INSERT INTO guestbook (user_id, name, message, ip, created_at) VALUES (?, 'a', 'hi', '10.0.0.1', ?)").run(owner, old).lastInsertRowid;
-  const rpOld = db.prepare("INSERT INTO reports (site, reason, details, ip, created_at) VALUES ('iptest', 'Spam', 'x', '10.0.0.3', ?)").run(old).lastInsertRowid;
-  const rpNew = db.prepare("INSERT INTO reports (site, reason, details, ip, created_at) VALUES ('iptest', 'Spam', 'x', '10.0.0.4', ?)").run(Date.now()).lastInsertRowid;
+  const rpOld = db.prepare("INSERT INTO reports (site, site_id, reason, details, ip, created_at) VALUES ('iptest', ?, 'Spam', 'x', '10.0.0.3', ?)").run(owner, old).lastInsertRowid;
+  const rpNew = db.prepare("INSERT INTO reports (site, site_id, reason, details, ip, created_at) VALUES ('iptest', ?, 'Spam', 'x', '10.0.0.4', ?)").run(owner, Date.now()).lastInsertRowid;
   app.housekeeping();
   assert.equal(db.prepare('SELECT ip FROM reports WHERE id = ?').get(rpOld).ip, null);
   assert.equal(db.prepare('SELECT ip FROM reports WHERE id = ?').get(rpNew).ip, '10.0.0.4');
@@ -850,7 +850,7 @@ test('admin actions land in the moderation log', async () => {
   const csrf = (await req('get', '/admin').set('Cookie', cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
   const logged = await member('logged');
   makeListed('logged');
-  db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES ('logged', 'Spam', 'buy pills', ?)").run(Date.now());
+  db.prepare("INSERT INTO reports (site, site_id, reason, details, created_at) VALUES ('logged', (SELECT id FROM users WHERE username = 'logged'), 'Spam', 'buy pills', ?)").run(Date.now());
   const rid = db.prepare("SELECT id FROM reports WHERE site = 'logged'").get().id;
   const post = (url, body) => req('post', url).set('Cookie', cookie).type('form').send({ _csrf: csrf, ...body });
   // the browser asks for the takedown reason too; Restore and Delete skip that check
@@ -957,7 +957,7 @@ test('admin finds members by name, email or signup IP, and shows signups per day
 test('admin tables fold to fit their boxes, keep actions beside the site name and right-align number headings', async () => {
   const { cookie } = await member('foldboss', 'fold@example.com'); // an admin made at signup: logging in again would trip the login limit
   await member('foldme');
-  db.prepare("INSERT INTO reports (site, reason, details, reporter_email, ip, created_at) VALUES ('foldme', 'Spam', 'buy pills', 'who@example.com', '203.0.113.5', ?)").run(Date.now());
+  db.prepare("INSERT INTO reports (site, site_id, reason, details, reporter_email, ip, created_at) VALUES ('foldme', (SELECT id FROM users WHERE username = 'foldme'), 'Spam', 'buy pills', 'who@example.com', '203.0.113.5', ?)").run(Date.now());
   db.prepare("INSERT INTO admin_log (admin, action, site, detail, created_at) VALUES ('boss', 'hide', 'foldme', 'odd page', ?)").run(Date.now());
   const page = (await req('get', '/admin').set('Cookie', cookie)).text;
   const section = (title) => page.split(`<h2>${title}`)[1].split('</section>')[0];
@@ -2903,7 +2903,7 @@ test('guestbooks and the report queue page through every entry, so none is out o
   const boss = { cookie: (await req('post', '/login').type('form').send({ username: 'boss', password: 'longpassword1' })).headers['set-cookie'][0].split(';')[0] };
   boss.csrf = (await req('get', '/dashboard').set('Cookie', boss.cookie)).text.match(/name="_csrf" value="([^"]+)"/)[1];
   db.prepare("UPDATE reports SET status = 'closed'").run();
-  const rep = db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES ('busybook', 'Spam', ?, ?)");
+  const rep = db.prepare("INSERT INTO reports (site, site_id, reason, details, created_at) VALUES ('busybook', (SELECT id FROM users WHERE username = 'busybook'), 'Spam', ?, ?)");
   for (let i = 0; i < 60; i++) rep.run(`report ${i}`, i);
   const queue = await req('get', '/admin?rpage=2').set('Cookie', boss.cookie);
   assert.match(queue.text, /report 0\b/);
@@ -3350,4 +3350,34 @@ test('a member deleting their account while it is renamed during Stripe keeps it
   assert.equal(res.status, 409);
   assert.match(res.text, /nothing was deleted/);
   assert.ok(db.prepare("SELECT 1 FROM users WHERE username = 'selfdel-new'").get());
+});
+
+test('a deleted Site\'s open reports stay off the Site that reclaims its name after the hold, and its Auto-flag opens afresh', async () => {
+  const phish = '<title>PayPal</title><input type="password">';
+  const save = (m) => req('post', '/dashboard/save').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, path: 'login.html', content: phish });
+  const first = await member('reclaimed', 'reclaimed1@example.com');
+  await req('post', '/report').type('form').send({ site: 'reclaimed', reason: 'Spam', details: 'old owner spam' });
+  await save(first);
+  const old = db.prepare("SELECT * FROM reports WHERE site = 'reclaimed' ORDER BY id").all();
+  assert.deepEqual(old.map((r) => [r.reason, r.status]), [['Spam', 'open'], ['Auto-flag', 'open']]);
+
+  // deleted, then the 90-day hold runs out and someone else takes the name
+  assert.match((await req('post', '/dashboard/delete-account').set('Cookie', first.cookie).type('form').send({ _csrf: first.csrf, password: 'longpassword1' })).text, /Account deleted/);
+  db.prepare('UPDATE released_names SET released_at = ? WHERE name = ?').run(Date.now() - 91 * U.DAY, 'reclaimed');
+  const second = await member('reclaimed', 'reclaimed2@example.com');
+  const newSite = db.prepare("SELECT * FROM users WHERE username = 'reclaimed'").get();
+
+  // the old reports are kept as history, no longer open, and none points at the new Site
+  const kept = db.prepare('SELECT * FROM reports WHERE id IN (?, ?) ORDER BY id').all(old[0].id, old[1].id);
+  assert.deepEqual(kept.map((r) => [r.site, r.status]), [['reclaimed', 'orphaned'], ['reclaimed', 'orphaned']]);
+  assert.ok(kept.every((r) => r.site_id !== newSite.id));
+  const boss = await cardBoss(); // signed in once for the file: logging in again would trip the login limit
+  const queue = (await req('get', '/admin').set('Cookie', boss.cookie)).text.split('<h2>Open reports')[1].split('</section>')[0];
+  assert.doesNotMatch(queue, /reclaimed/); // no row, link or act control for the new owner
+
+  // the new Site's own suspect page opens its own Auto-flag
+  await save(second);
+  const flags = db.prepare("SELECT * FROM reports WHERE site_id = ? AND reason = 'Auto-flag' AND status = 'open'").all(newSite.id);
+  assert.equal(flags.length, 1);
+  assert.match((await req('get', '/admin').set('Cookie', boss.cookie)).text.split('<h2>Open reports')[1].split('</section>')[0], /href="\/admin\?site=reclaimed#act"/);
 });

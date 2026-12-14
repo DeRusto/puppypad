@@ -25,7 +25,7 @@ A name a Site gave up, by being deleted or renamed, that nobody else can claim f
 _Avoid_: released name, reserved name (reserved names are the ones no Site may ever take)
 
 **Report**:
-An entry in the moderation queue about a Site. A visitor files one with a reason and details; the phishing check files an *Auto-flag* when a Site saves a page that looks like phishing or mining, at most one open per Site. A report is open until a moderator closes it or takes the Site down. It names the Site as text, so it outlives a deleted Site and follows a rename, and the reporter's address is erased after 90 days.
+An entry in the moderation queue about a Site. A visitor files one with a reason and details; the phishing check files an *Auto-flag* when a Site saves a page that looks like phishing or mining, at most one open per Site. A report is open until a moderator closes it or takes the Site down; deleting the Site leaves it as *orphaned* history, so a new Site that later claims the name starts with none of them. It belongs to its Site, keeps the name it was filed under, follows a rename, and the reporter's address is erased after 90 days.
 _Avoid_: complaint, ticket, flag (an Auto-flag is one kind of report)
 
 **Custom domain**:

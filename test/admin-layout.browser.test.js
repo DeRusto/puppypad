@@ -33,8 +33,8 @@ test('no admin table scrolls sideways and every report row keeps its actions bes
   add.run(longName, `${longName}@an-equally-long-mail-domain.example.com`, now, now, '2001:db8:85a3:0:0:8a2e:370:7334', 0);
   add.run('banneddog', 'banneddog@example.com', now, now, '203.0.113.2', 1);
   for (let i = 0; i < 3; i++) {
-    db.prepare("INSERT INTO reports (site, reason, details, reporter_email, ip, created_at) VALUES (?, 'Spam', ?, 'reporter-with-a-long-address@example.com', '2001:db8:85a3:0:0:8a2e:370:7334', ?)")
-      .run(longName, 'Sells pills and links to a page that asks visitors for their password '.repeat(3), now - i * 60000);
+    db.prepare("INSERT INTO reports (site, site_id, reason, details, reporter_email, ip, created_at) VALUES (?, (SELECT id FROM users WHERE username = ?), 'Spam', ?, 'reporter-with-a-long-address@example.com', '2001:db8:85a3:0:0:8a2e:370:7334', ?)")
+      .run(longName, longName, 'Sells pills and links to a page that asks visitors for their password '.repeat(3), now - i * 60000);
     db.prepare("INSERT INTO admin_log (admin, action, site, detail, created_at) VALUES ('boss', 'take down', ?, ?, ?)").run(longName, 'Phishing page that copies a bank login form '.repeat(2), now - i * 60000);
   }
   const page = await browser.newPage();

@@ -123,7 +123,7 @@ test('remove: an extra site goes alone; a login takes its sites, holds their nam
   assert.equal(names.taken(rolledExtra.username), false);
 });
 
-const report = (site) => db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES (?, 'Spam', 'x', 0)").run(site.username).lastInsertRowid;
+const report = (site) => db.prepare("INSERT INTO reports (site, site_id, reason, details, created_at) VALUES (?, ?, 'Spam', 'x', 0)").run(site.username, site.id).lastInsertRowid;
 const reportStatus = (id) => db.prepare('SELECT status FROM reports WHERE id = ?').get(id).status;
 const banned = (...sites) => sites.map((s) => row(s).banned);
 
@@ -226,4 +226,16 @@ test('admin grants made before granted time had its own column move there; Strip
   assert.deepEqual(row('comped'), { supporter_until: 0, supporter_granted_until: until });
   assert.deepEqual(row('paying'), { supporter_until: until, supporter_granted_until: 0 });
   after.close();
+});
+
+test('remove orphans the open reports of the login and its extra sites, and of nothing when it deletes nothing', () => {
+  const login = add();
+  const ex = extra(login);
+  const bystander = add();
+  const [r1, r2, r3] = [report(login), report(ex), report(bystander)];
+  const stale = { ...bystander, created_at: bystander.created_at + 1 }; // a row read before the Site changed
+  assert.equal(logins.remove(stale), false);
+  assert.equal(reportStatus(r3), 'open');
+  assert.equal(logins.remove(login), true);
+  assert.deepEqual([reportStatus(r1), reportStatus(r2), reportStatus(r3)], ['orphaned', 'orphaned', 'open']);
 });
