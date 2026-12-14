@@ -219,7 +219,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
         mailTo(c, `${c.host} keeps working until ${day(ends)}`, `Your support ended. ${c.host} keeps working until ${day(ends)}, then your site goes back to ${sub(site)}. Renew to keep it: ${cfg.BASE_URL}/dashboard/support`);
       }
     }
-    for (const c of active(`AND state IN ('pending', 'verified') AND created_at < ${t - PENDING_DAYS * DAY}`)) end(c, 'expired');
+    for (const c of active(`AND state IN ('pending', 'verified') AND created_at < ${t - PENDING_DAYS * DAY}`)) end(c, c.state === 'verified' ? 'uncertified' : 'expired');
     const verifiedNow = new Set(); // already had this run's HTTPS request
     for (const c of active("AND state = 'pending'")) { await verify(c, mine); verifiedNow.add(c.id); }
     for (const c of active("AND state = 'verified'")) if (!verifiedNow.has(c.id)) await retryLive(c, mine);

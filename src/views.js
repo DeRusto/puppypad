@@ -451,6 +451,7 @@ function domainStatus(ctx, user, c, d) {
   if (c.state === 'ended') {
     return ['note', {
       expired: `${h} was never verified, so we dropped the claim on ${ymd(c.ended_at)}. Add it again to get a new TXT record.`,
+      uncertified: `${h} was dropped on ${ymd(c.ended_at)}. Your DNS checked out, but we could not get a certificate for it in ${PENDING_DAYS} days. Check that your CAA records, if you have any, allow letsencrypt.org, then add it again to try again.`,
       lapsed: `${h} was removed on ${ymd(c.ended_at)} because support ended ${GRACE_DAYS} days before. Your site is at ${sub}.`,
       abandoned: `${h} was removed on ${ymd(c.ended_at)} after ${FAILING_DAYS} days of failing checks. Your site is at ${sub}.`,
       moved: `Another site proved it owns ${h} on ${ymd(c.ended_at)}. Your site is back at ${sub}.`,
