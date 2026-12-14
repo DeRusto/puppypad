@@ -130,7 +130,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
     if (cur?.state !== 'verified') return;
     if (p.deferred) { // not judged, but a newly confirmed record is kept, and the rest is said to be unchecked
       const { txt_ok, addrs_ok } = dnsFields(p, cur);
-      if (txt_ok !== cur.txt_ok || addrs_ok !== cur.addrs_ok) update(c, { txt_ok, addrs_ok, last_error: DNS_UNCHECKED });
+      if (!(txt_ok && addrs_ok) || txt_ok !== cur.txt_ok || addrs_ok !== cur.addrs_ok) update(c, { txt_ok, addrs_ok, last_error: DNS_UNCHECKED }); // an old failure isn't evidence now
       return;
     }
     update(c, { ...dnsFields(p, cur), checked_at: Date.now() }); // DNS passing is recorded too, so a failed HTTPS try later isn't blamed on old DNS flags

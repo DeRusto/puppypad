@@ -272,6 +272,22 @@ test('a verified claim whose TXT is back but whose address lookup is unavailable
   assert.doesNotMatch(after.last_error, /TXT record not found/);
 });
 
+test('a verified claim whose TXT failed earlier and whose TXT lookup is now unavailable ends with a resolver reason, not the stale TXT failure', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  await domains.housekeeping(); // TXT failure recorded; addresses still pass
+  assert.equal(domains.claimOf(s).txt_ok, 0);
+  const saved = net.txt;
+  net.txt = async () => null; // the TXT lookup is unavailable
+  try {
+    set(c, { checked_at: Date.now() - 2 * 3600e3 });
+    await domains.housekeeping();
+    set(c, { created_at: Date.now() - 8 * DAY });
+    await domains.housekeeping();
+  } finally { net.txt = saved; }
+  assert.equal(domains.claimOf(s).end_reason, 'dns_unchecked');
+});
+
 test('a pending claim not live after 7 days expires; a failing one ends after 30 days', async () => {
   const s = site();
   const c = claim(s);
