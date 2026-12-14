@@ -1,7 +1,8 @@
 // Custom domains through the app: serving, redirects, the dashboard, reports and /admin. The claim rules
 // themselves are in test/domains.test.js.
-const { test } = require('node:test');
+const { mock, test } = require('node:test');
 const assert = require('node:assert/strict');
+const dns = require('node:dns').promises;
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -21,15 +22,27 @@ console.log = (...a) => { const s = a.join(' '); if (s.startsWith('[mail not con
 
 const app = require('../src/server');
 const { db } = require('../src/db');
+const { DAY } = require('../src/util');
 
 const OURS = ['203.0.113.7', '2001:db8::7'];
-const world = { txt: new Map(), addrs: new Map(), https: new Map() };
-app.setDomainNet({
-  txt: async (name) => world.txt.get(name) || [],
-  addrs: async (name) => (name === 'pad.test' ? OURS : world.addrs.get(name) || []),
-  https: async (host) => world.https.get(host) ?? true,
-});
-const point = (c) => { world.txt.set(`_puppypad.${c.host}`, [`puppypad-verify=${c.proof}`]); world.addrs.set(c.host, OURS); };
+const world = { txt: new Map(), a: new Map(), aaaa: new Map(), https: new Map() };
+function resolve(records, name, absent = 'ENODATA') {
+  const answer = records.get(name) ?? absent;
+  if (Array.isArray(answer)) return answer;
+  throw Object.assign(new Error(answer), { code: answer });
+}
+// Stub the resolver underneath the production adapter so it handles the DNS errors itself.
+world.a.set('pad.test', [OURS[0]]);
+world.aaaa.set('pad.test', [OURS[1]]);
+mock.method(dns, 'resolveTxt', async (name) => resolve(world.txt, name, 'ENOTFOUND'));
+mock.method(dns, 'resolve4', async (name) => resolve(world.a, name));
+mock.method(dns, 'resolve6', async (name) => resolve(world.aaaa, name));
+app.setDomainNet({ https: async (host) => world.https.get(host) ?? true });
+const point = (c) => {
+  world.txt.set(`_puppypad.${c.host}`, [['puppypad-verify=', c.proof]]);
+  world.a.set(c.host, [OURS[0]]);
+  world.aaaa.set(c.host, [OURS[1]]);
+};
 
 let ipN = 0;
 const ip = () => `10.1.${(ipN >> 8) & 255}.${ipN++ & 255}`;
@@ -150,6 +163,93 @@ test('a renamed Site keeps its domain, and the held old name 301s straight to it
 
 const post = (m, url, body = {}) => req('post', url).set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, ...body });
 const dash = async (m) => (await req('get', '/dashboard').set('Cookie', m.cookie)).text;
+
+test('three daily resolver timeouts leave a live custom domain serving with no misses', async () => {
+  await liveAt('outagedog', 'outage.example');
+  const site = row('outagedog');
+  const before = app.domains.claimOf(site);
+  const sent = mail.length;
+  world.txt.set(`_puppypad.${before.host}`, 'ETIMEOUT');
+  for (const host of ['pad.test', before.host]) {
+    world.a.set(host, 'ETIMEOUT');
+    world.aaaa.set(host, 'ETIMEOUT');
+  }
+  try {
+    for (let run = 1; run <= 3; run++) await app.domains.housekeeping(before.checked_at + run * DAY);
+    const after = app.domains.claimOf(site);
+    const response = await req('get', '/', before.host);
+    assert.deepEqual(
+      { state: after.state, misses: after.misses, status: response.status },
+      { state: 'live', misses: 0, status: 200 },
+    );
+    assert.deepEqual(after, before);
+    assert.equal(mail.slice(sent).some((message) => message.includes(`to=${site.email}`)), false);
+  } finally {
+    world.a.set('pad.test', [OURS[0]]);
+    world.aaaa.set('pad.test', [OURS[1]]);
+    point(before);
+  }
+});
+
+test('three confirmed TXT absences stop a custom domain even while the base lookup times out', async () => {
+  await liveAt('missingdog', 'missing.example');
+  const site = row('missingdog');
+  const c = app.domains.claimOf(site);
+  world.a.set('pad.test', 'ETIMEOUT');
+  world.aaaa.set('pad.test', 'ETIMEOUT');
+  try {
+    const absent = ['ENOTFOUND', 'ENODATA', 'NXDOMAIN'];
+    for (const [index, code] of absent.entries()) {
+      world.txt.set(`_puppypad.${c.host}`, code);
+      await app.domains.housekeeping(c.checked_at + (index + 1) * DAY);
+      const after = app.domains.claimOf(site);
+      assert.equal(after.misses, index + 1);
+      assert.equal(after.last_error, 'TXT record not found');
+      assert.equal(after.state, index < 2 ? 'live' : 'failing');
+    }
+    assert.equal((await req('get', '/', c.host)).status, 404);
+  } finally {
+    world.a.set('pad.test', [OURS[0]]);
+    world.aaaa.set('pad.test', [OURS[1]]);
+  }
+});
+
+test('verification and the certificate retry wait for DNS answers they need', async () => {
+  await member('retrydog');
+  const site = row('retrydog');
+  const c = app.domains.add(site, 'retry.example').claim;
+  point(c);
+  world.aaaa.set(c.host, 'ECONNREFUSED');
+  assert.deepEqual(await app.domains.check(site), c); // the matching A record proves nothing about the missing AAAA answer
+
+  point(c);
+  world.https.set(c.host, false);
+  const verified = await app.domains.check(site);
+  assert.equal(verified.state, 'verified');
+
+  world.https.set(c.host, true);
+  world.txt.set(`_puppypad.${c.host}`, 'ESERVFAIL');
+  await app.domains.housekeeping();
+  assert.deepEqual(app.domains.claimOf(site), verified);
+
+  point(c);
+  await app.domains.housekeeping();
+  assert.equal(app.domains.claimOf(site).state, 'live');
+});
+
+test('a known wrong address still counts when the TXT and other address lookups fail', async () => {
+  await liveAt('wrongdog', 'wrong.example');
+  const site = row('wrongdog');
+  const c = app.domains.claimOf(site);
+  world.txt.set(`_puppypad.${c.host}`, 'ESERVFAIL');
+  world.a.set(c.host, ['198.51.100.20']);
+  world.aaaa.set(c.host, 'ETIMEOUT');
+  await app.domains.housekeeping(c.checked_at + DAY);
+  const after = app.domains.claimOf(site);
+  assert.equal(after.misses, 1);
+  assert.equal(after.last_error, 'wrong.example points at 198.51.100.20');
+  assert.equal(after.txt_ok, c.txt_ok);
+});
 
 test('on the dashboard a supporter adds a domain, sees the records, checks it and removes it', async () => {
   const m = await member('dashdog');

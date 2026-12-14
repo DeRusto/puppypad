@@ -174,9 +174,19 @@ const names = createNames({ files, moveReports: reports.rename });
 const social = createSocial({ cfg, logins, listing, sendMail });
 // supporters' own domains (src/domains.js). DNS answers come from the system resolver; the HTTPS request goes straight
 // to the Caddy container with the custom host as SNI, so Caddy issues or renews its certificate. app.setDomainNet swaps them for tests
+const dnsAnswer = (lookup) => lookup.catch((err) => {
+  if (['ENOTFOUND', 'ENODATA', 'NXDOMAIN'].includes(err.code)) return [];
+  return null; // the resolver couldn't tell us whether this record exists
+});
 const domainNet = {
-  txt: (name) => dnsp.resolveTxt(name).then((r) => r.map((parts) => parts.join('')), () => []),
-  addrs: async (name) => [...await dnsp.resolve4(name).catch(() => []), ...await dnsp.resolve6(name).catch(() => [])],
+  txt: async (name) => {
+    const records = await dnsAnswer(dnsp.resolveTxt(name));
+    return records?.map((parts) => parts.join('')) ?? null;
+  },
+  addrs: async (name) => {
+    const [a, aaaa] = await Promise.all([dnsAnswer(dnsp.resolve4(name)), dnsAnswer(dnsp.resolve6(name))]);
+    return { records: [...(a ?? []), ...(aaaa ?? [])], complete: a !== null && aaaa !== null };
+  },
   https: (host) => new Promise((done) => {
     const r = https.get({ host: 'caddy', port: 443, servername: host, headers: { host }, path: '/', timeout: 60000 }, (res) => { res.resume(); done(true); });
     // a promise settles once, so these only count when no answer came: a timeout, an error, or a close with neither

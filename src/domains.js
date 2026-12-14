@@ -1,7 +1,7 @@
 // Custom domains (GLOSSARY.md): a supporter's Site served at a hostname they own, while its subdomain 301s there.
 // Claims live in custom_domains (src/db.js). A claim goes pending -> verified -> live <-> failing, or ended.
-// Every check goes through `net`, so tests stub DNS and HTTPS: txt(name) the TXT strings, addrs(name) the A and AAAA
-// addresses (CNAMEs followed), https(host) true once an HTTPS request to the host through Caddy gets an answer.
+// Every check goes through `net`: txt(name) returns TXT strings or null when unavailable. addrs(name) returns
+// { records, complete } for A and AAAA (CNAMEs followed). https(host) is true once Caddy answers an HTTPS request.
 const crypto = require('crypto');
 const { isIP } = require('net');
 const url = require('url');
@@ -51,9 +51,10 @@ function createDomains({ cfg, logins, sendMail, net }) {
   // never replaces it, and never decides a claim: refreshBaseAddrs returns this lookup's answer, [] when unusable
   let baseAddrs = [];
   const refreshBaseAddrs = async () => {
-    const found = await net.addrs(cfg.BASE_HOST).catch(() => []);
-    if (found.length) baseAddrs = found;
-    return found;
+    const found = await net.addrs(cfg.BASE_HOST).catch(() => null);
+    if (!found?.complete) return [];
+    if (found.records.length) baseAddrs = found.records;
+    return found.records;
   };
 
   // when a login that stopped supporting loses its claims; 0 while it supports
@@ -81,18 +82,36 @@ function createDomains({ cfg, logins, sendMail, net }) {
   const remove = (site) => db.prepare('DELETE FROM custom_domains WHERE site_id = ?').run(site.id).changes > 0;
 
   // the two DNS proofs: the TXT with the claim's proof, and every address one of BASE_HOST's (at least one).
-  // `mine` is this run's lookup of BASE_HOST (a manual check looks it up itself). With none, our own addresses are unknown:
-  // points is null and, if nothing else is wrong, deferred is true: the address proof can't be judged either way
+  // `mine` is this run's lookup of BASE_HOST (a manual check looks it up itself). With none, our own addresses are unknown.
+  // A confirmed failure of either proof decides the check even if the other proof is unknown.
   async function checkDns(c, mine) {
     mine ??= await refreshBaseAddrs();
-    const txt = (await net.txt(`_puppypad.${c.host}`)).includes(`puppypad-verify=${c.proof}`);
+    const records = await net.txt(`_puppypad.${c.host}`);
+    const txt = records === null ? null : records.includes(`puppypad-verify=${c.proof}`);
     const addrs = await net.addrs(c.host);
-    const unknown = !mine.length; // a CNAME whose target can't resolve also gives []: no addresses proves nothing while ours are unknown
-    const elsewhere = addrs.filter((a) => !mine.includes(a));
-    const points = unknown ? null : addrs.length > 0 && !elsewhere.length;
-    const error = !txt ? 'TXT record not found' : unknown ? '' : !addrs.length ? `${c.host} has no A or AAAA record` : points === false ? `${c.host} points at ${elsewhere.join(', ')}` : '';
-    return { txt, points, error, deferred: unknown && txt };
+    const baseUnknown = !mine.length; // a CNAME to us can also come back empty during a base-host outage
+    let points = null;
+    let error = '';
+    if (!baseUnknown) {
+      const elsewhere = addrs.records.filter((a) => !mine.includes(a));
+      if (elsewhere.length) {
+        points = false;
+        error = `${c.host} points at ${elsewhere.join(', ')}`;
+      } else if (addrs.complete) {
+        points = addrs.records.length > 0;
+        if (!points) error = `${c.host} has no A or AAAA record`;
+      }
+    }
+    if (txt === false) error = 'TXT record not found';
+    return { txt, points, error, baseUnknown, deferred: !error && (txt === null || points === null) };
   }
+
+  // Leave the last confirmed result in place for either proof we couldn't check.
+  const dnsFields = ({ txt, points, error }, cur) => ({
+    txt_ok: txt === null ? cur.txt_ok : +txt,
+    addrs_ok: points === null ? cur.addrs_ok : +points,
+    last_error: error,
+  });
 
   // the HTTPS request that makes Caddy issue (or renew) the certificate; a verified claim goes live once it works
   async function goLive(c) {
@@ -103,20 +122,25 @@ function createDomains({ cfg, logins, sendMail, net }) {
   }
 
   // the retry of a verified claim: its DNS proofs first, since Caddy may hold a cached certificate that passes without them.
-  // A claim whose records are gone stays verified (its expiry deals with it); an unknown address of ours judges nothing
+  // A claim whose records are gone stays verified (its expiry deals with it).
   async function retryLive(c, mine) {
     const p = await checkDns(c, mine);
-    if (byId.get(c.id)?.state !== 'verified' || p.deferred) return;
-    if (p.error) return void update(c, { txt_ok: +p.txt, addrs_ok: +p.points, last_error: p.error, checked_at: Date.now() });
+    const cur = byId.get(c.id);
+    if (cur?.state !== 'verified' || p.deferred) return;
+    if (p.error) return void update(c, { ...dnsFields(p, cur), checked_at: Date.now() });
     await goLive(c);
   }
 
   // a pending claim: both proofs pass -> verified, taking over a failing holder; the first to verify wins
   async function verify(c, mine) {
     const p = await checkDns(c, mine);
-    if (!byId.get(c.id) || byId.get(c.id).state !== 'pending') return;
-    if (p.deferred) return void update(c, { txt_ok: 1, addrs_ok: 0, last_error: "we can't look up our own address right now, so we will check again soon", checked_at: Date.now() }); // never verified on a guess
-    update(c, { txt_ok: +p.txt, addrs_ok: +p.points, last_error: p.error, checked_at: Date.now() });
+    const cur = byId.get(c.id);
+    if (cur?.state !== 'pending') return;
+    if (p.deferred) {
+      if (p.baseUnknown && p.txt) update(c, { txt_ok: 1, addrs_ok: 0, last_error: "we can't look up our own address right now, so we will check again soon", checked_at: Date.now() });
+      return;
+    }
+    update(c, { ...dnsFields(p, cur), checked_at: Date.now() });
     if (p.error) return;
     const moved = db.transaction(() => {
       const holder = db.prepare(`SELECT * FROM custom_domains WHERE host = ? AND state IN ${inList(HELD)}`).get(c.host);
@@ -141,14 +165,15 @@ function createDomains({ cfg, logins, sendMail, net }) {
     const ok = await net.https(c.host);
     return { c, txt: true, points: true, error: ok ? '' : HTTPS_ERROR, httpsFailed: !ok };
   }
-  function applyRecheck({ c, txt, points, error, deferred }, { mail = true } = {}) {
+  function applyRecheck(r, { mail = true } = {}) {
+    const { c, error, deferred } = r;
     const cur = byId.get(c.id);
     if (deferred || !cur || !RECHECKED.includes(cur.state)) return;
     const t = Date.now();
     if (!error) return update(c, { state: 'live', misses: 0, last_error: '', failing_since: 0, txt_ok: 1, addrs_ok: 1, checked_at: t });
     const misses = cur.misses + 1;
     const failing = cur.state === 'failing' || misses >= MISSES;
-    update(c, { misses, last_error: error, txt_ok: +txt, addrs_ok: points === null ? cur.addrs_ok : +points, checked_at: t, ...(failing && cur.state === 'live' ? { state: 'failing', failing_since: t } : {}) });
+    update(c, { misses, ...dnsFields(r, cur), checked_at: t, ...(failing && cur.state === 'live' ? { state: 'failing', failing_since: t } : {}) });
     if (!mail) return;
     const site = siteOf(c);
     if (misses === 1 && cur.state === 'live') {
@@ -167,9 +192,12 @@ function createDomains({ cfg, logins, sendMail, net }) {
     else if (c.state === 'verified' && c.checked_at < Date.now() - HOUR) await retryLive(c);
     else if (c.state === 'live' || c.state === 'failing') {
       const r = await recheck(c);
-      if (r.deferred) return claimOf(site); // our own address is unknown: nothing to show or count
+      if (r.deferred) return claimOf(site);
       if (!r.error) applyRecheck(r);
-      else if (RECHECKED.includes(byId.get(c.id)?.state)) update(c, { last_error: r.error, txt_ok: +r.txt, addrs_ok: r.points === null ? c.addrs_ok : +r.points });
+      else {
+        const cur = byId.get(c.id);
+        if (RECHECKED.includes(cur?.state)) update(c, dnsFields(r, cur));
+      }
     }
     return claimOf(site);
   }

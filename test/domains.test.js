@@ -38,9 +38,9 @@ const world = { txt: new Map(), addrs: new Map(), https: new Map(), baseLookup: 
 const net = {
   txt: async (name) => world.txt.get(name) || [],
   addrs: async (name) => {
-    if (name !== BASE) return world.addrs.get(name) || [];
+    if (name !== BASE) return { records: world.addrs.get(name) || [], complete: true };
     if (world.baseLookup === 'throws') throw new Error('resolver down');
-    return world.baseLookup === 'empty' ? [] : OURS;
+    return { records: world.baseLookup === 'empty' ? [] : OURS, complete: true };
   },
   // a function stands in for Caddy, which only gets a certificate when tls-check approves
   https: async (host) => { const v = world.https.get(host); return typeof v === 'function' ? v(host) : v ?? true; },
