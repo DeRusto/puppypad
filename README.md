@@ -116,10 +116,28 @@ plus whatever each night changed or deleted in `old/<date>/`, for 14 days. Leave
 copy of `data/` on the server's disk: once less than 5% is free, `/healthz` fails and uploads are
 turned away. The installer schedules it every night at 03:15, logging to `backups/backup.log`.
 
-To restore: `docker compose stop app`, delete `data/puppypad.db-wal` and `data/puppypad.db-shm`
-(left over, they would be replayed onto the restored database and corrupt it),
-`rsync -a --delete backups/latest/ data/` (after `rclone copy <remote>/latest backups/latest` if the
-server's copy is gone), rename `data/backup.db` to `data/puppypad.db`, and `docker compose start app`.
+From the install directory, run `docker compose stop app` and delete `data/puppypad.db-wal` and
+`data/puppypad.db-shm`. Leftover SQLite sidecar files can corrupt the restored database. If the
+server's backup is gone, first run `rclone copy <remote>/latest backups/latest`. Then run this block:
+
+```sh
+if [ -z "${SITES_SEPARATE_MOUNT:-}" ] && [ -f .env ]; then
+  SITES_SEPARATE_MOUNT=$(sed -n 's/^SITES_SEPARATE_MOUNT=//p' .env | tail -n 1 | tr -d "\"'\r")
+fi
+if [ "${SITES_SEPARATE_MOUNT:-}" = 1 ] || mountpoint -q data/sites; then
+  rsync -a --delete --exclude=/sites backups/latest/ data/
+else
+  rsync -a --delete backups/latest/ data/
+fi
+```
+
+With `SITES_SEPARATE_MOUNT=1` (in the environment or `.env`), or when `data/sites` is mounted, the
+copy leaves `data/sites` untouched even if `backups/latest/sites` holds an older copy. If the separate
+sites volume needs recovery, restore it and its metadata from their own backups before starting the
+app. See [#177](https://github.com/DeRusto/puppypad/issues/177) for the JuiceFS metadata dump.
+
+After the copy succeeds, rename `data/backup.db` to `data/puppypad.db` and run
+`docker compose start app`.
 A file as it was before a given night is in the remote's `old/<that night>/`.
 `docs/launch-checklist.md` has a restore test that doesn't touch the live data.
 
