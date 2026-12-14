@@ -244,19 +244,20 @@ db.transaction(() => {
     WHERE r.site_id IS NULL AND r.status = 'open' AND u.username = r.site
       AND u.created_at < r.created_at AND (u.renamed_at = 0 OR u.renamed_at < r.created_at)`);
 
-  // Deletion after site_id was added retains the id. For older rows, a newer signup under the name or a
-  // surviving deletion hold is evidence of a lost Site. The old backfill also orphaned ambiguous reports,
-  // so return those to the queue unassigned. Record this once so a hold expiring cannot reopen history later.
+  // Deletion after site_id was added retains the id. A newer signup can explain a legacy orphan, unless
+  // a held name still points to the Site that renamed away while the old report was unlinked. A bare
+  // deletion hold identifies a name, and could come from a later holder. Return ambiguous rows to the
+  // queue unassigned. Record this once so an expiring hold cannot change the decision on the next startup.
   db.exec(`UPDATE reports SET status = classified.status
     FROM (
       SELECT r.id, CASE
-        WHEN u.created_at > r.created_at
-          OR (u.id IS NULL AND held.user_id IS NULL AND held.released_at > r.created_at) THEN 'orphaned'
+        WHEN released.user_id IS NOT NULL AND released.released_at > r.created_at THEN 'open'
+        WHEN u.created_at > r.created_at THEN 'orphaned'
         ELSE 'open'
       END AS status
       FROM reports AS r
       LEFT JOIN users AS u ON u.username = r.site
-      LEFT JOIN released_names AS held ON held.name = r.site
+      LEFT JOIN released_names AS released ON released.name = r.site
       WHERE r.site_id IS NULL AND r.status IN ('open', 'orphaned')
     ) AS classified
     WHERE reports.id = classified.id AND reports.status <> classified.status`);

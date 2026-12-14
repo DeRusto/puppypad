@@ -27,7 +27,7 @@ function makeLegacyReports(dir) {
     (5, 'flagged-before', 'n@x.test', 'h', 1, 0, 0);
   INSERT INTO reports (id, site, reason, details, status, created_at) VALUES
     (1, 'still-here', 'Spam', 'never renamed', 'open', ${filedAt}),
-    (2, 'deleted', 'Spam', 'deletion hold', 'open', ${filedAt}),
+    (2, 'deleted', 'Spam', 'only a hold remains', 'open', ${filedAt}),
     (3, 'deleted', 'Spam', 'closed history', 'closed', ${filedAt}),
     (4, 'claimed-again', 'Auto-flag', 'old owner', 'open', ${filedAt}),
     (5, 'claimed-again', 'Spam', 'new owner', 'open', ${filedAt + 92 * DAY}),
@@ -79,7 +79,7 @@ test('startup keeps a 100-day-old Auto-flag open after the legacy rename moved i
 test('startup assigns reports backed by timestamps and keeps a normal 90-day reclaim orphaned', () => {
   const byId = reportState;
   assert.deepEqual(byId(1), { site_id: 1, status: 'open' });
-  assert.deepEqual(byId(2), { site_id: null, status: 'orphaned' });
+  assert.deepEqual(byId(2), { site_id: null, status: 'open' });
   assert.deepEqual(byId(3), { site_id: null, status: 'closed' }); // closed history stays closed
   assert.deepEqual(byId(4), { site_id: null, status: 'orphaned' }); // filed before the new owner signed up
   assert.deepEqual(byId(5), { site_id: 2, status: 'open' });
@@ -94,7 +94,12 @@ test('startup reopens uncertain prior orphans, preserves deletion history, and i
   prior.exec(`ALTER TABLE reports ADD COLUMN site_id INTEGER;
     UPDATE reports SET status = 'orphaned' WHERE id IN (2, 4, 7, 8);
     INSERT INTO reports (id, site, site_id, reason, details, status, created_at)
-      VALUES (9, 'known-deleted', 19, 'Spam', 'orphaned on deletion', 'orphaned', 0);`);
+      VALUES (9, 'known-deleted', 19, 'Spam', 'orphaned on deletion', 'orphaned', 0);
+    INSERT INTO reports (id, site, reason, details, status, created_at)
+      VALUES (10, 'released-again', 'Auto-flag', 'prior orphan whose Site may have renamed again', 'orphaned', ${filedAt});
+    INSERT INTO released_names VALUES ('released-again', ${filedAt + 120 * DAY}, 5);
+    INSERT INTO users (id, username, email, pw_hash, verified, created_at, updated_at)
+      VALUES (6, 'released-again', 'another@x.test', 'h', 1, ${filedAt + 211 * DAY}, 0);`);
   prior.close();
   const start = () => JSON.parse(execFileSync(process.execPath, ['-e', `
     const { db } = require('./src/db');
@@ -107,8 +112,10 @@ test('startup reopens uncertain prior orphans, preserves deletion history, and i
   `], { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: dir } }));
 
   const first = start();
-  assert.deepEqual(first.queue, [[8, null, null], [7, null, null], [6, null, null], [5, 2, 'claimed-again'], [1, 1, 'still-here']]);
-  assert.deepEqual(first.orphans, [2, 4, 9]);
+  assert.deepEqual(first.queue, [
+    [10, null, null], [8, null, null], [7, null, null], [6, null, null], [5, 2, 'claimed-again'], [2, null, null], [1, 1, 'still-here'],
+  ]);
+  assert.deepEqual(first.orphans, [4, 9]);
   assert.deepEqual(start(), { ...first, writes: 0 });
 });
 
@@ -116,7 +123,7 @@ test('unassigned reports can be closed without closing other reports', () => {
   assert.equal(reports.close(6).site, 'expired-signup');
   assert.equal(reports.open(1).rows.some((r) => r.id === 6), false);
   assert.ok(reports.open(1).rows.some((r) => r.id === 7));
-  db.prepare("UPDATE reports SET status = 'closed' WHERE id IN (1, 5, 7, 8)").run();
+  db.prepare("UPDATE reports SET status = 'closed' WHERE id IN (1, 2, 5, 7, 8)").run();
 });
 
 test('file stores a visitor report with its reporter and mails abuse', async () => {
