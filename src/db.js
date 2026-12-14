@@ -235,7 +235,8 @@ neverReuseUserIds();
 
 // a report belongs to its Site by id (src/reports.js). Reports made before site_id, or by an older release, get the
 // Site that has their name now, unless that Site signed up after the report (a name claimed again after its hold);
-// an open one left with no Site is orphaned, so it can't attach to whoever claims the name next
+// an open one left with no Site is orphaned, so it can't attach to whoever claims the name next. The signup-time test is safe because a
+// name is claimed again only after its last owner was deleted, so after every report that owner had
 if (!db.prepare('PRAGMA table_info(reports)').all().some((c) => c.name === 'site_id')) db.exec('ALTER TABLE reports ADD COLUMN site_id INTEGER');
 db.transaction(() => {
   db.exec(`UPDATE reports SET site_id = (SELECT u.id FROM users u WHERE u.username = reports.site AND u.created_at <= reports.created_at)

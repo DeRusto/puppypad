@@ -563,8 +563,8 @@ test('housekeeping erases report and guestbook IPs after 90 days', () => {
   const old = Date.now() - 91 * 86400000;
   const owner = db.prepare("INSERT INTO users (username, email, pw_hash, verified, created_at, updated_at) VALUES ('iptest', 'iptest@example.com', 'x', 1, ?, ?)").run(old, old).lastInsertRowid;
   const gbOld = db.prepare("INSERT INTO guestbook (user_id, name, message, ip, created_at) VALUES (?, 'a', 'hi', '10.0.0.1', ?)").run(owner, old).lastInsertRowid;
-  const rpOld = db.prepare("INSERT INTO reports (site, reason, details, ip, created_at) VALUES ('iptest', 'Spam', 'x', '10.0.0.3', ?)").run(old).lastInsertRowid;
-  const rpNew = db.prepare("INSERT INTO reports (site, reason, details, ip, created_at) VALUES ('iptest', 'Spam', 'x', '10.0.0.4', ?)").run(Date.now()).lastInsertRowid;
+  const rpOld = db.prepare("INSERT INTO reports (site, site_id, reason, details, ip, created_at) VALUES ('iptest', ?, 'Spam', 'x', '10.0.0.3', ?)").run(owner, old).lastInsertRowid;
+  const rpNew = db.prepare("INSERT INTO reports (site, site_id, reason, details, ip, created_at) VALUES ('iptest', ?, 'Spam', 'x', '10.0.0.4', ?)").run(owner, Date.now()).lastInsertRowid;
   app.housekeeping();
   assert.equal(db.prepare('SELECT ip FROM reports WHERE id = ?').get(rpOld).ip, null);
   assert.equal(db.prepare('SELECT ip FROM reports WHERE id = ?').get(rpNew).ip, '10.0.0.4');
