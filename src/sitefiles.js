@@ -63,10 +63,10 @@ const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g
 const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
 // Where the contents of an inert element end (the start of its closing tag, or the end of the page). A template can
 // nest, so its closing tag is the one matching its depth; tag-like text in comments and in the raw text of an
-// element inside it doesn't count.
+// element inside it or in a quoted attribute doesn't count.
 function inertEnd(html, tag, from) {
   const edge = tag === 'template'
-    ? /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)/gi
+    ? /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)(?:"[^"]*"|'[^']*'|[^'">])*>?/gi
     : new RegExp(`</${tag}[\\s/>]`, 'ig');
   edge.lastIndex = from;
   let depth = 1;

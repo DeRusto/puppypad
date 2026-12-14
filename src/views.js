@@ -27,7 +27,7 @@ function layout(ctx, title, body, opts = {}) {
     opts.jsonLd ? `<script type="application/ld+json">${opts.jsonLd}</script>` : '',
   ].join('');
   const nav = [
-    `<a href="/">Home</a>`, `<a href="/browse">Dog park</a>`, `<a href="/random">Fetch a random pad</a>`, `<a href="/rules">Rules</a>`,
+    `<a href="/">Home</a>`, `<a href="/browse">Dog park</a>`, ...(ctx.hasPads === false ? [] : ['<a href="/random">Fetch a random pad</a>']), `<a href="/rules">Rules</a>`,
     ...(user
       ? [`<a href="/feed">Feed</a>`, `<a href="/notifications">Notifications${ctx.unread ? ` (${ctx.unread})` : ''}</a>`, `<a href="/dashboard">My pad</a>`, ...(ctx.isAdmin ? [`<a href="/admin">Admin</a>`] : []),
         `<form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="${esc(csrf)}"><button class="link">Log out (${esc(user.username)})</button></form>`]
@@ -351,6 +351,7 @@ const notice = (ctx, title, html) => layout(ctx, title, `<section class="box spl
 const notices = {
   busy: (ctx, msg) => notice(ctx, 'Try again soon', `<p>${esc(msg)}</p>`),
   notFound: (ctx) => notice(ctx, 'Not found', '<p>No such page. <a href="/">Go home.</a></p>'),
+  noPads: (ctx) => notice(ctx, 'No pads to fetch yet', '<p>No pads to fetch yet. <a href="/signup">Get a free pad</a> and be the first.</p>'),
   noSuchPage: (ctx) => notice(ctx, 'Not found', '<p>No such page.</p>'),
   noSuchSite: (ctx) => notice(ctx, 'Not found', '<p>There is no site with that name. <a href="/browse">Browse sites.</a></p>'),
   updateGone: (ctx) => notice(ctx, 'Not found', '<p>That update is gone. <a href="/browse">Browse sites.</a></p>'),
@@ -453,6 +454,7 @@ function domainStatus(ctx, user, c, d) {
       expired: `${h} was never verified, so we dropped the claim on ${ymd(c.ended_at)}. Add it again to get a new TXT record.`,
       uncertified: `${h} was dropped on ${ymd(c.ended_at)}. Your DNS checked out, but we could not get a certificate for it in ${PENDING_DAYS} days. Check that your CAA records, if you have any, allow letsencrypt.org, then add it again to try again.`,
       dns_failed: `${h} was dropped on ${ymd(c.ended_at)}. It was verified, but a later check failed: ${esc(c.last_error)}, and it never went live in ${PENDING_DAYS} days. Fix that record, then add it again.`,
+      dns_unchecked: `${h} was dropped on ${ymd(c.ended_at)}. It was verified, but we could not check its DNS records at the end, so we can't say whether they are right, and it never went live in ${PENDING_DAYS} days. Make sure both records are in place, then add it again.`,
       lapsed: `${h} was removed on ${ymd(c.ended_at)} because support ended ${GRACE_DAYS} days before. Your site is at ${sub}.`,
       abandoned: `${h} was removed on ${ymd(c.ended_at)} after ${FAILING_DAYS} days of failing checks. Your site is at ${sub}.`,
       moved: `Another site proved it owns ${h} on ${ymd(c.ended_at)}. Your site is back at ${sub}.`,

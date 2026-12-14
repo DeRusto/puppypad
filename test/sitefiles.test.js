@@ -313,6 +313,12 @@ test('brokenLinks: template-like text in a comment or script inside a template d
   assert.deepEqual(broken, ['out-a.png', 'out-b.png']);
 });
 
+test('brokenLinks: template-like text in a quoted attribute inside a template does not nest it', async () => {
+  const site = await newSite();
+  files.write(site, 'index.html', '<template><span title="<template>">x</span><img src="in.png"></template><img src="outside.png">');
+  assert.deepEqual((await files.brokenLinks(site)).map((b) => b.link), ['outside.png']);
+});
+
 test('brokenLinks: a commented-out <base> changes nothing, and an unterminated comment or script runs to the end of the page', async () => {
   const site = await newSite();
   files.write(site, 'pics/cat.png', 'x');

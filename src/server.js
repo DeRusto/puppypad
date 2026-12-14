@@ -428,9 +428,10 @@ main.use((req, res, next) => {
   const m = (req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).find(([k]) => k === COOKIE);
   const s = sessions.lookup(m && m[1]);
   req.session = s;
+  const hasPads = !!db.prepare(`SELECT 1 FROM users WHERE ${listedWhere()} LIMIT 1`).get(); // the same rule /random picks by
   req.ctx = s
-    ? withFlair({ cfg, user: s.user, login: s.login, csrf: s.csrf, isAdmin: isAdmin(s.user), nonce: res.locals.nonce, unread: social.unread(s.user), path: req.path })
-    : withFlair({ cfg, user: null, csrf: '', isAdmin: false, nonce: res.locals.nonce, path: req.path });
+    ? withFlair({ cfg, hasPads, user: s.user, login: s.login, csrf: s.csrf, isAdmin: isAdmin(s.user), nonce: res.locals.nonce, unread: social.unread(s.user), path: req.path })
+    : withFlair({ cfg, hasPads, user: null, csrf: '', isAdmin: false, nonce: res.locals.nonce, path: req.path });
   next();
 });
 // the editor posts whole files, and percent-escaping can triple a byte, so its cap tracks the member's file limit with room for that;
@@ -663,9 +664,10 @@ main.get('/site/:name/feed.xml', (req, res) => {
 const inRing = () => `${listedWhere()} AND webring = 1`;
 const randomSite = (where) => (req, res) => {
   const r = db.prepare(`SELECT username FROM users WHERE ${where()} ORDER BY RANDOM() LIMIT 1`).get();
-  res.redirect(r ? cfg.siteUrl(r.username) : '/');
+  if (r) return res.redirect(cfg.siteUrl(r.username));
+  res.redirect('/');
 };
-main.get('/random', randomSite(listedWhere));
+main.get('/random', (req, res, next) => (req.ctx.hasPads ? next() : res.send(V.notices.noPads(req.ctx))), randomSite(listedWhere));
 main.get('/webring/random', randomSite(inRing));
 const webring = (next) => (req, res) => {
   const fromName = String(req.query.from || '').toLowerCase();
