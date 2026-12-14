@@ -53,7 +53,7 @@ test('renamedTo follows a hold with a Site while the hold lasts and the Site is 
 
 test('rename changes the row, swaps the holds, moves the reports and the folder', () => {
   const site = add({ username: 'first-name' });
-  db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES ('first-name', 'Spam', 'x', 0)").run();
+  db.prepare("INSERT INTO reports (site, site_id, reason, details, created_at) VALUES ('first-name', ?, 'Spam', 'x', 0)").run(site.id);
   assert.equal(names.rename(site, add().username), 'taken');
   assert.equal(names.rename(site, 'second-name'), 'ok');
   assert.equal(row(site).username, 'second-name');

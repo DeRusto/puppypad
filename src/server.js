@@ -153,7 +153,7 @@ const MAX_SITES = 5;
 // the moderation queue: visitors' reports, Auto-flags, closing and the IP sweep (src/reports.js)
 const reports = createReports({ cfg, sendMail });
 // what belongs to a site's login, from any of its sites (src/logins.js)
-const logins = createLogins({ cfg, removeSite: (site) => files.removeSite(site), dropShot: (site) => fs.rmSync(shotPath(site.username), { force: true }), holdName: (name) => names.hold(name), closeReports: reports.closeFor });
+const logins = createLogins({ cfg, removeSite: (site) => files.removeSite(site), dropShot: (site) => fs.rmSync(shotPath(site.username), { force: true }), holdName: (name) => names.hold(name), closeReports: reports.closeFor, orphanReports: reports.orphan });
 const { loginOf, isLogin, sitesOf, isAdmin, supporterUntil, supporterUntilSql, isSupporter, limitsFor } = logins;
 // signed-in visits, tokens and two-factor codes, and whether a Session is still good (src/sessions.js)
 const sessions = createSessions({ logins });

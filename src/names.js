@@ -6,7 +6,7 @@ const { createReports } = require('./reports');
 
 const NAME_HOLD = 90 * 86400000;
 
-// files.rename(oldName, newName) moves a Site's folder (Site files); moveReports(oldName, newName) moves its reports
+// files.rename(oldName, newName) moves a Site's folder (Site files); moveReports(site, newName) moves its reports
 // (src/reports.js; the server passes its reports module's, the default is a plain one so the module works on its own)
 function createNames({ files, moveReports = createReports().rename }) {
   const holdOf = (name) => db.prepare('SELECT user_id FROM released_names WHERE name = ? AND released_at > ?').get(String(name), Date.now() - NAME_HOLD);
@@ -30,7 +30,7 @@ function createNames({ files, moveReports = createReports().rename }) {
         db.prepare('UPDATE users SET username = ?, renamed_at = ?, shot_dirty = 1 WHERE id = ?').run(name, Date.now(), site.id);
         db.prepare('DELETE FROM released_names WHERE name = ?').run(name);
         hold(site.username, { site });
-        moveReports(site.username, name);
+        moveReports(site, name);
         files.rename(site.username, name);
         moved = true;
       })();

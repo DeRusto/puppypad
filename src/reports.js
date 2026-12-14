@@ -1,7 +1,8 @@
 // Reports: the moderation queue (GLOSSARY.md). Every read and write of the reports table lives here: a visitor's
 // report, the phishing check's Auto-flag, the /admin queue, closing, take-down, rename and the IP sweep. Callers hand
-// in a Site's row or name and plain values, never req or res. A report keys on the Site's name, as text, so it
-// outlives a deleted Site; a rename moves it along.
+// in a Site's row and plain values, never req or res. A report belongs to its Site by id (site_id; ids are never
+// reused) and keeps the name as text for history. A rename moves the name along; a deleted Site's open reports become
+// orphaned, so a new Site that later claims the name starts with none of them.
 const { db } = require('./db');
 const U = require('./util');
 
@@ -15,23 +16,25 @@ function createReports({ cfg, sendMail } = {}) {
 
   // a visitor's report; resolves once abuse is mailed. reason is shown in the mail as given, stored capped (Other if none)
   function file(site, { reason, details, email, ip }) {
-    db.prepare('INSERT INTO reports (site, reason, details, reporter_email, ip, created_at) VALUES (?,?,?,?,?,?)')
-      .run(site.username, String(reason || 'Other').slice(0, 60), details, String(email || '').trim().slice(0, 200), ip, Date.now());
+    db.prepare('INSERT INTO reports (site, site_id, reason, details, reporter_email, ip, created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(site.username, site.id, String(reason || 'Other').slice(0, 60), details, String(email || '').trim().slice(0, 200), ip, Date.now());
     return mailAbuse('report', site.username, `${reason}\n\n${details}`);
   }
 
   // the phishing check's flag: one open Auto-flag per Site at a time, so a Site saving many suspect pages mails once
   function autoFlag(site, details) {
-    if (db.prepare("SELECT 1 FROM reports WHERE site = ? AND reason = 'Auto-flag' AND status = 'open'").get(site.username)) return;
-    db.prepare("INSERT INTO reports (site, reason, details, created_at) VALUES (?, 'Auto-flag', ?, ?)").run(site.username, details, Date.now());
+    if (db.prepare("SELECT 1 FROM reports WHERE site_id = ? AND reason = 'Auto-flag' AND status = 'open'").get(site.id)) return;
+    db.prepare("INSERT INTO reports (site, site_id, reason, details, created_at) VALUES (?, ?, 'Auto-flag', ?, ?)").run(site.username, site.id, details, Date.now());
     mailAbuse('auto-flag', site.username, details);
   }
 
-  // page n of the open reports, newest first, kept within the pages there are, and how many are open in all
+  // page n of the open reports, newest first, kept within the pages there are, and how many are open in all.
+  // Each row's live is its Site's name now, or null when no Site of its own is there to act on
   function open(n) {
     const count = db.prepare("SELECT COUNT(*) n FROM reports WHERE status = 'open'").get().n;
     const { page, pages } = U.pageOf(count, n);
-    const rows = db.prepare(`SELECT * FROM reports WHERE status = 'open' ORDER BY id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`).all();
+    const rows = db.prepare(`SELECT r.*, u.username live FROM reports r LEFT JOIN users u ON u.id = r.site_id
+      WHERE r.status = 'open' ORDER BY r.id DESC LIMIT ${PER_PAGE} OFFSET ${(page - 1) * PER_PAGE}`).all();
     return { rows, page, pages, count };
   }
 
@@ -44,13 +47,15 @@ function createReports({ cfg, sendMail } = {}) {
     return r;
   }
 
-  // every report on a Site, for its take-down
-  const closeFor = (site) => db.prepare("UPDATE reports SET status = 'closed' WHERE site = ?").run(site.username);
-  // a renamed Site's reports follow it
-  const rename = (from, to) => db.prepare('UPDATE reports SET site = ? WHERE site = ?').run(to, from);
+  // every open report on a Site, for its take-down
+  const closeFor = (site) => db.prepare("UPDATE reports SET status = 'closed' WHERE site_id = ? AND status = 'open'").run(site.id);
+  // the open reports on Sites being deleted, kept as history; called in the transaction that deletes them
+  const orphan = (sites) => { for (const s of sites) db.prepare("UPDATE reports SET status = 'orphaned' WHERE site_id = ? AND status = 'open'").run(s.id); };
+  // a renamed Site's reports follow it to its new name
+  const rename = (site, to) => db.prepare('UPDATE reports SET site = ? WHERE site_id = ?').run(to, site.id);
   const sweep = () => db.prepare('UPDATE reports SET ip = NULL WHERE ip IS NOT NULL AND created_at < ?').run(Date.now() - IP_KEEP);
 
-  return { file, autoFlag, open, close, closeFor, rename, sweep };
+  return { file, autoFlag, open, close, closeFor, orphan, rename, sweep };
 }
 
 module.exports = { createReports };
