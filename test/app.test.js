@@ -3306,7 +3306,7 @@ function pauseList(obj, fn) {
   return { paused, release };
 }
 
-test('an admin delete paused on Stripe while a retry finishes it never deletes the next login, even one with the same id', async () => {
+test('an admin delete paused on Stripe never deletes the next login, even one with the same id, and a retry waits for it', async () => {
   const admin = await member('delboss', 'delboss@example.com');
   const post = (body) => req('post', '/admin/ban').set('Cookie', admin.cookie).type('form').send({ _csrf: admin.csrf, ...body });
   const userNamed = (name) => db.prepare('SELECT * FROM users WHERE username = ?').get(name);
@@ -3318,11 +3318,14 @@ test('an admin delete paused on Stripe while a retry finishes it never deletes t
     const deletion = { site: doomed, action: 'delete', reason: 'spam', confirmation: doomed };
     const stripeWait = pauseList(stripe.checkout.sessions, 'list');
     const newcomer = `${doomed}-next`;
-    let next;
+    let next, retry;
     const race = async () => {
       await stripeWait.paused;
-      // the admin retries; it finishes while the first request still waits on Stripe
-      assert.match((await post(deletion)).text, new RegExp(`Deleted ${doomed} and all its files`));
+      // the admin retries: it waits for the first, which holds the login (PUPP-29)
+      retry = post(deletion).then((r) => r);
+      await new Promise((r) => setTimeout(r, 100));
+      // the row goes some way that is not held (another process, or a hand edit), and a new login comes
+      db.prepare('DELETE FROM users WHERE id = ?').run(old.id);
       if (reuse === 'signup') await member(newcomer);
       else db.prepare("INSERT INTO users (id, username, email, pw_hash, verified, created_at, updated_at) VALUES (?, ?, ?, 'h', 1, ?, ?)").run(old.id, newcomer, `${newcomer}@example.com`, Date.now(), Date.now());
       next = userNamed(newcomer);
@@ -3332,8 +3335,9 @@ test('an admin delete paused on Stripe while a retry finishes it never deletes t
     const first = post(deletion).then((r) => r);
     try { await race(); } finally { stripeWait.release(); }
     assert.match((await first).text, new RegExp(`${doomed} is already deleted or was renamed`));
+    assert.match((await retry).text, new RegExp(`${doomed} is already deleted or was renamed`));
     assert.deepEqual(userNamed(newcomer), next, `${reuse}: the new login is untouched`);
-    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log WHERE action = 'delete' AND site = ?").get(doomed).n, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log WHERE action = 'delete' AND site = ?").get(doomed).n, 0);
   }
 });
 
@@ -3380,4 +3384,118 @@ test('a deleted Site\'s open reports stay off the Site that reclaims its name af
   const flags = db.prepare("SELECT * FROM reports WHERE site_id = ? AND reason = 'Auto-flag' AND status = 'open'").all(newSite.id);
   assert.equal(flags.length, 1);
   assert.match((await req('get', '/admin').set('Cookie', boss.cookie)).text.split('<h2>Open reports')[1].split('</section>')[0], /href="\/admin\?site=reclaimed#act"/);
+});
+
+// PUPP-29: one login's checkouts, renames and deletions run one at a time, so a deletion never works from a stale row
+// and never cancels Stripe for an account it then fails to delete.
+// The next U.checkPw answers only after release(): a request paused at its password check, as a slow hash would leave it
+function pausePassword() {
+  const orig = U.checkPw;
+  let reached, release;
+  const paused = new Promise((resolve) => { reached = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  U.checkPw = async (...a) => { U.checkPw = orig; reached(); await gate; return orig(...a); };
+  return { paused, release };
+}
+// the fake keeps a made checkout open until it is expired, as Stripe does
+function keepMadeCheckoutsOpen() {
+  const orig = stripe.checkout.sessions.create;
+  let n = 0;
+  stripe.checkout.sessions.create = async (params) => {
+    const made = await orig(params);
+    const open = { id: `cs_race${++n}`, customer: params.customer, url: `${made.url}/${n}`, line_items: { data: [{ price: { id: params.line_items[0].price } }] } };
+    fake.open.push(open);
+    return { ...made, id: open.id, url: open.url };
+  };
+  return () => { stripe.checkout.sessions.create = orig; };
+}
+const openFor = (customer) => fake.open.filter((o) => o.customer === customer);
+
+test('a first checkout finished while a member\'s delete waits on its password check leaves no payable checkout', async () => {
+  const m = await member('raceco');
+  const restore = keepMadeCheckoutsOpen();
+  const pw = pausePassword();
+  try {
+    const deleting = req('post', '/dashboard/delete-account').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, password: 'longpassword1' }).then((r) => r);
+    await pw.paused; // the delete request has read the login, which has no Stripe customer yet
+    const go = await req('post', '/dashboard/support').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf });
+    assert.equal(go.status, 303);
+    assert.match(go.headers.location, /checkout\.stripe\.com/);
+    const customer = db.prepare("SELECT stripe_customer_id FROM users WHERE username = 'raceco'").get().stripe_customer_id;
+    assert.equal(openFor(customer).length, 1);
+    pw.release();
+    assert.match((await deleting).text, /Account deleted/);
+    assert.equal(db.prepare("SELECT 1 FROM users WHERE username = 'raceco'").get(), undefined);
+    assert.deepEqual(openFor(customer), [], 'the checkout made meanwhile is expired, so nobody can pay for the deleted account');
+  } finally { pw.release(); restore(); }
+});
+
+test('a delete that arrives while a checkout waits on Stripe waits for it, then expires what it made', async () => {
+  const m = await member('raceco2');
+  const restore = keepMadeCheckoutsOpen();
+  const made = stripe.checkout.sessions.create;
+  let reached, release;
+  const paused = new Promise((resolve) => { reached = resolve; });
+  const gate = new Promise((resolve) => { release = resolve; });
+  stripe.checkout.sessions.create = async (...a) => { reached(); await gate; return made(...a); };
+  try {
+    const going = req('post', '/dashboard/support').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf }).then((r) => r);
+    await paused; // the customer is stored, the checkout not made yet
+    const customer = db.prepare("SELECT stripe_customer_id FROM users WHERE username = 'raceco2'").get().stripe_customer_id;
+    const deleting = req('post', '/dashboard/delete-account').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, password: 'longpassword1' }).then((r) => r);
+    await new Promise((r) => setTimeout(r, 300)); // give the delete every chance to run ahead of the checkout
+    release();
+    await going;
+    assert.match((await deleting).text, /Account deleted/);
+    assert.deepEqual(openFor(customer), []);
+  } finally { release(); stripe.checkout.sessions.create = made; restore(); }
+});
+
+test('a rename while a delete waits on Stripe never leaves a renamed account with its subscription cancelled', async () => {
+  const boss = await cardBoss();
+  for (const by of ['admin', 'member']) {
+    const name = `racern-${by}`;
+    const m = await member(name);
+    const customer = `cus_${name}`;
+    db.prepare('UPDATE users SET stripe_customer_id = ? WHERE username = ?').run(customer, name);
+    const sub = { id: `sub_${name}`, customer, status: 'active' };
+    fake.subs.push(sub);
+    const deletion = by === 'admin'
+      ? post(boss, '/admin/ban', { site: name, action: 'delete', reason: 'spam', confirmation: name })
+      : req('post', '/dashboard/delete-account').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, password: 'longpassword1' });
+    const stripeWait = pauseList(stripe.checkout.sessions, 'list');
+    let renaming;
+    try {
+      const deleting = deletion.then((r) => r);
+      await stripeWait.paused; // the deletion has begun its Stripe calls
+      renaming = req('post', '/dashboard/rename').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, username: `${name}-new`, password: 'longpassword1' }).then((r) => r);
+      await new Promise((r) => setTimeout(r, 300)); // give the rename every chance to run ahead of the deletion
+      stripeWait.release();
+      const done = await deleting;
+      const renamed = await renaming;
+      const left = db.prepare('SELECT 1 FROM users WHERE username IN (?, ?)').get(name, `${name}-new`);
+      const cancelled = fake.cancelled.includes(sub.id);
+      assert.ok(!left || !cancelled, `${by}: an account that survives keeps its subscription`);
+      assert.equal(left, undefined, `${by}: the confirmed deletion goes through`);
+      assert.ok(cancelled, `${by}: and its subscription ends`);
+      assert.doesNotMatch(renamed.headers.location || '', /^\/dashboard\?ok=/, `${by}: the rename did not succeed`);
+      if (by === 'admin') {
+        assert.match(done.text, new RegExp(`Deleted ${name} and all its files`));
+        assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log WHERE action = 'delete' AND site = ?").get(name).n, 1);
+      } else assert.match(done.text, /Account deleted/);
+    } finally { stripeWait.release(); await renaming; }
+  }
+});
+
+test('a deletion that Stripe turns away leaves checkout and rename working', async () => {
+  const m = await member('raceok');
+  db.prepare("UPDATE users SET stripe_customer_id = 'cus_raceok' WHERE username = 'raceok'").run();
+  fake.fail = true;
+  let res;
+  try { res = await req('post', '/dashboard/delete-account').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, password: 'longpassword1' }); } finally { fake.fail = false; }
+  assert.equal(res.status, 502);
+  const go = await req('post', '/dashboard/support').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf });
+  assert.match(go.headers.location, /checkout\.stripe\.com/);
+  const renamed = await req('post', '/dashboard/rename').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, username: 'raceok-new', password: 'longpassword1' });
+  assert.match(renamed.headers.location, /^\/dashboard\?ok=/);
 });

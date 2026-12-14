@@ -4,6 +4,7 @@
 // login, so no caller has to remember which row a fact lives on.
 const { db } = require('./db');
 const { createReports } = require('./reports');
+const { keyedQueue } = require('./util');
 
 // Taken down (users.banned): UP is not taken down, ALONE was taken down on its own, WITH_LOGIN only along with its login
 const UP = 0;
@@ -41,6 +42,17 @@ function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = crea
     };
   };
 
+  // One login's checkouts, renames and deletions run one at a time: exclusive(site, fn) runs fn once every earlier one for
+  // the same login has finished (or failed), and gives its result. A deletion that reads the login, waits on Stripe and
+  // deletes can then never see a checkout or rename land in between, and an abandoned one leaves nothing behind.
+  // An in-process queue rather than a 'deleting' mark on the row: the app is one Node process, so it covers every request,
+  // needs no column, and can't be left set by a crash. shortcut: use a row lock if the app ever runs as several processes
+  const queue = keyedQueue();
+  const exclusive = (site, fn) => queue.run(idOf(site), fn);
+  const busy = queue.size; // for tests: logins with work running or waiting
+  // the Site as it is now, if it is still the one the caller read (id, signup time and name), else undefined
+  const current = (site) => db.prepare('SELECT * FROM users WHERE id = ? AND created_at = ? AND username = ?').get(site.id, site.created_at, site.username);
+
   // An extra site goes alone; a login takes its extra sites along. Deleted names are held (src/names.js), except a
   // never-confirmed Site's, which was never online, and with hold: false, the rollback of a Site whose making
   // failed, whose name was never served. inTransaction(site) commits with the rows.
@@ -49,7 +61,7 @@ function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = crea
   // a new Site holding its id or name, makes this a no-op. false then, and nothing else happens.
   function remove(site, { inTransaction, hold = true } = {}) {
     const extra = db.transaction(() => {
-      if (!db.prepare('SELECT 1 FROM users WHERE id = ? AND created_at = ? AND username = ?').get(site.id, site.created_at, site.username)) return null;
+      if (!current(site)) return null;
       const sites = db.prepare('SELECT * FROM users WHERE login_id = ?').all(site.id);
       if (hold) for (const s of sites) holdName(s.username);
       orphanReports([...sites, site]);
@@ -89,7 +101,7 @@ function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = crea
     return 'ok';
   }
 
-  return { loginOf, isLogin, sitesOf, isAdmin, supporterUntil, supporterUntilSql, isSupporter, limitsFor, remove, takeDown, restore };
+  return { loginOf, isLogin, sitesOf, exclusive, busy, current, isAdmin, supporterUntil, supporterUntilSql, isSupporter, limitsFor, remove, takeDown, restore };
 }
 
 module.exports = { createLogins };

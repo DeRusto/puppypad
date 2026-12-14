@@ -1284,27 +1284,49 @@ main.post('/dashboard/rename', auth, canEdit, async (req, res) => {
   if (name === user.username) return fail('That is already your site name.');
   if (!U.validUsername(name)) return fail('That site name is not available. Use 3-30 lowercase letters, numbers or hyphens.');
   if (!(await confirmed(req, res, 'rename', fail, 'Wrong password. Nothing was changed.'))) return;
-  // a member may take back a name they gave up themselves
+  // a member may take back a name they gave up themselves. Held with its login, so a deletion that has begun finishes
+  // first; the site is then read again, and one deleted or renamed meanwhile is left alone
   let renamed;
-  try { renamed = names.rename(user, name); } catch (err) {
+  try {
+    renamed = await logins.exclusive(user, () => {
+      const site = logins.current(user);
+      return site ? names.rename(site, name) : 'changed';
+    });
+  } catch (err) {
     console.error('rename failed:', err.message);
     return fail('Something went wrong renaming your site. Nothing was changed.', 500);
   }
+  if (renamed === 'changed') return req.session.current() ? fail('Your site changed while you confirmed, so nothing was renamed. Try again.', 409) : res.redirect('/login');
   if (renamed === 'taken') return fail('That site name is taken.');
   res.redirect(`/dashboard?ok=${encodeURIComponent(`Your site is now ${cfg.siteUrl(name)}. The old address redirects there for 90 days. Pages that spell out the old address or name need editing by hand.`)}`);
+});
+// Deletes a Site, cancelling its login's Stripe payments first. It holds the login (logins.exclusive) from before the
+// first Stripe call until the delete, so no checkout or rename of it lands in between, and reads the Site again once held,
+// with any Stripe customer a checkout just stored. ok(), asked before and after Stripe, can stop it.
+// 'deleted'; 'changed' (renamed or deleted before it was held: nothing done); 'stripe' (Stripe unreachable: nothing
+// deleted); 'stopped' (ok() said no; after Stripe, payments are cancelled and the Site kept, as before PUPP-29)
+const deleteSite = (site, { inTransaction, ok = () => true } = {}) => logins.exclusive(site, async () => {
+  const fresh = logins.current(site);
+  if (!fresh) return 'changed';
+  if (!ok()) return 'stopped';
+  if (billing && !(await billing.cancel(fresh))) return 'stripe';
+  if (!ok()) return 'stopped';
+  return logins.remove(fresh, { inTransaction }) ? 'deleted' : 'changed';
 });
 main.post('/dashboard/delete-account', auth, async (req, res) => {
   if (!(await confirmed(req, res, 'delete', (err, code) => showDashboard(req, res, { err }, code), 'Wrong password. Nothing was deleted.'))) return;
   if (!isLogin(req.ctx.user)) { // an extra site goes alone, and the session moves back to the login
     sessions.move(req.session, loginOf(req.ctx.user).id);
     // renamed or deleted elsewhere while the password was checked: nothing was deleted, so don't say it was
-    if (!logins.remove(req.ctx.user)) return res.redirect(`/dashboard?err=${encodeURIComponent(`${req.ctx.user.username} changed while you confirmed, so nothing was deleted.`)}`);
+    if (await deleteSite(req.ctx.user) !== 'deleted') return res.redirect(`/dashboard?err=${encodeURIComponent(`${req.ctx.user.username} changed while you confirmed, so nothing was deleted.`)}`);
     return res.redirect(`/dashboard?ok=${encodeURIComponent(`Deleted ${req.ctx.user.username} and its files.`)}`);
   }
-  if (billing && !(await billing.cancel(req.ctx.user))) return showDashboard(req, res, { err: 'Stripe could not be reached to cancel your supporter payments, so nothing was deleted. Try again in a little while.' }, 502);
-  if (!req.session.current({ takenDown: true })) return res.redirect('/login'); // signed out while Stripe answered (a take-down ends every session too)
-  // renamed while Stripe answered: nothing was deleted, so don't say it was
-  if (!logins.remove(req.ctx.user)) return showDashboard(req, res, { err: 'Your site changed while Stripe answered, so nothing was deleted. Try again.' }, 409);
+  // signed out while waiting (a take-down ends every session too) stops it
+  const done = await deleteSite(req.ctx.user, { ok: () => req.session.current({ takenDown: true }) });
+  if (done === 'stripe') return showDashboard(req, res, { err: 'Stripe could not be reached to cancel your supporter payments, so nothing was deleted. Try again in a little while.' }, 502);
+  if (done === 'stopped') return res.redirect('/login');
+  // renamed or deleted elsewhere first: nothing was deleted, so don't say it was
+  if (done === 'changed') return showDashboard(req, res, { err: 'Your site changed while you confirmed, so nothing was deleted. Try again.' }, 409);
   clearSession(res);
   res.send(V.notices.accountDeleted(req.ctx));
 });
@@ -1637,10 +1659,11 @@ main.post('/admin/ban', auth, adminOnly, async (req, res) => {
     if (typeof confirmation !== 'string' || confirmation.trim().toLowerCase() !== target.username) {
       return showAdmin(req, res, { err: `Type the site name (${target.username}) to confirm deletion.` });
     }
-    if (billing && !(await billing.cancel(target))) return showAdmin(req, res, { err: `Stripe could not be reached to cancel ${target.username}'s supporter payments, so nothing was deleted.` });
-    // the rows and the log entry commit together; the files go only after both have
-    // Stripe took a while: an earlier click may have deleted it meanwhile, and then nothing more happens, not even a log entry
-    if (!logins.remove(target, { inTransaction: (u) => adminLog(req, 'delete', u.username, reason) })) return showAdmin(req, res, { ok: `${target.username} is already deleted or was renamed, so nothing more was deleted.` });
+    // the rows and the log entry commit together; the files go only after both have.
+    // An earlier click may have deleted it, or the member renamed it, before this one held it: then nothing happens, not even a log entry
+    const done = await deleteSite(target, { inTransaction: (u) => adminLog(req, 'delete', u.username, reason) });
+    if (done === 'stripe') return showAdmin(req, res, { err: `Stripe could not be reached to cancel ${target.username}'s supporter payments, so nothing was deleted.` });
+    if (done !== 'deleted') return showAdmin(req, res, { ok: `${target.username} is already deleted or was renamed, so nothing more was deleted.` });
     return showAdmin(req, res, { ok: `Deleted ${target.username} and all its files.` });
   }
   // the state change and its log entry commit together, so no take-down or restore goes unrecorded;

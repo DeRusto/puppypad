@@ -3,7 +3,6 @@
 // (test/fake-stripe.js). Routes keep sign-in, the form token, whether the tier is on, and the pages and status codes.
 const crypto = require('crypto');
 const { db } = require('./db');
-const { keyedQueue } = require('./util');
 const { configuredPlans } = require('./support-plans');
 
 const GRACE = 3 * 86400000; // Stripe retries a failed renewal for a few days before giving up
@@ -81,14 +80,13 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
 
   // { url } to send the member to Stripe Checkout, { already: true } while they support or a subscription is live, or
   // { gone: true } when the login was deleted while Stripe answered.
-  // Throws when Stripe can't be reached. One login's checkouts run one at a time, so two at once can't both find no open
-  // checkout and each make one: the second waits, then reuses what the first made.
-  // shortcut: the queue is per process, which covers the single app container; use Stripe idempotency keys if the app ever runs as several
-  const queues = keyedQueue(); // by login id; a failed checkout still lets the next one go
+  // Throws when Stripe can't be reached. A checkout holds its login (logins.exclusive), so two at once can't both find no
+  // open checkout and each make one (the second waits, then reuses what the first made), and a deletion of the login
+  // waits for it and then expires what it made; a checkout that waited on a deletion finds the login gone.
   function checkout(site, plan) {
     const login = logins.loginOf(site); // none when an extra site's login was deleted meanwhile
     if (!login) return Promise.resolve({ gone: true });
-    return queues.run(login.id, () => checkoutNow(login.id, plan));
+    return logins.exclusive(login, () => checkoutNow(login.id, plan));
   }
   async function checkoutNow(id, plan) {
     let login = byId.get(id); // as the checkout before it left it
@@ -185,7 +183,8 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     }
   }
 
-  // a deleted login must stop paying: true once nothing bills it or can start to, false (never a throw) when Stripe can't be reached
+  // a deleted login must stop paying: true once nothing bills it or can start to, false (never a throw) when Stripe can't be reached.
+  // Call it holding the login (logins.exclusive) with the row read after taking it, so a checkout's new customer is seen
   async function cancel(site) {
     if (!logins.isLogin(site) || !site.stripe_customer_id) return true;
     try {
@@ -201,7 +200,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     }
   }
 
-  const pendingCheckouts = queues.size; // for tests: logins with a checkout running or waiting
+  const pendingCheckouts = logins.busy; // for tests: logins with a checkout running or waiting
   return { offers, checkout, portal, receive, cancel, pendingCheckouts };
 }
 
