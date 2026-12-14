@@ -44,16 +44,23 @@ function createLogins({ cfg, removeSite, dropShot, holdName, closeReports = crea
   // An extra site goes alone; a login takes its extra sites along. Deleted names are held (src/names.js), except a
   // never-confirmed Site's, which was never online, and with hold: false, the rollback of a Site whose making
   // failed, whose name was never served. inTransaction(site) commits with the rows.
+  // site is the row as the caller read it, maybe before waiting on Stripe: it is deleted only if that same Site is still
+  // there (id, signup time and name), checked in the transaction that deletes it, so a delete that already happened, or
+  // a new Site holding its id or name, makes this a no-op. false then, and nothing else happens.
   function remove(site, { inTransaction, hold = true } = {}) {
-    const extra = db.prepare('SELECT * FROM users WHERE login_id = ?').all(site.id);
-    db.transaction(() => {
-      if (hold) for (const s of extra) holdName(s.username);
+    const extra = db.transaction(() => {
+      if (!db.prepare('SELECT 1 FROM users WHERE id = ? AND created_at = ? AND username = ?').get(site.id, site.created_at, site.username)) return null;
+      const sites = db.prepare('SELECT * FROM users WHERE login_id = ?').all(site.id);
+      if (hold) for (const s of sites) holdName(s.username);
       db.prepare('DELETE FROM users WHERE id = ?').run(site.id);
       if (hold && site.verified) holdName(site.username);
       if (inTransaction) inTransaction(site);
+      return sites;
     })();
+    if (!extra) return false;
     for (const s of extra) removeSite(s);
     removeSite(site);
+    return true;
   }
 
   // A login's take-down covers its Online extra sites (as WITH_LOGIN); an extra site's covers only itself.

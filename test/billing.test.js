@@ -434,3 +434,35 @@ test('receive: Stripe events only move paid time, so an admin grant outlasts ren
   assert.equal(logins.supporterUntil(row(login)), granted);
   assert.equal(logins.limitsFor(row(login)).quotaMB, cfg.SUPPORTER_QUOTA_MB);
 });
+
+test('checkout: a login deleted while Stripe makes its customer never hands that customer to a new login that reused the id', async () => {
+  const stripe = fakeStripe();
+  const old = add();
+  db.prepare('UPDATE users SET created_at = ? WHERE id = ?').run(Date.now() - 5 * DAY, old.id);
+  // Stripe answers customers.create only once the old login is gone and a new one has taken its id
+  let made;
+  const reached = new Promise((resolve) => { made = resolve; });
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const create = stripe.customers.create;
+  stripe.customers.create = async (...a) => { made(); await gate; return create(...a); };
+  const going = make(stripe).checkout(row(old), 'monthly');
+  await reached;
+  db.prepare('DELETE FROM users WHERE id = ?').run(old.id);
+  db.prepare("INSERT INTO users (id, username, email, pw_hash, verified, stripe_customer_id, created_at, updated_at) VALUES (?, 'reused4', 'reused4@x.test', 'h', 1, '', ?, 0)").run(old.id, Date.now());
+  release();
+  assert.deepEqual(await going, { gone: true });
+  assert.equal(row(old).username, 'reused4');
+  assert.equal(row(old).stripe_customer_id, '');
+  // nothing after the customer: no subscription lookup or Checkout for the new login on the old one's behalf
+  assert.equal(stripe.calls.length, 1);
+});
+
+test('checkout from an extra site whose login was deleted meanwhile is gone, not a Stripe failure', async () => {
+  const stripe = fakeStripe();
+  const login = add();
+  const site = add({ login_id: login.id });
+  db.prepare('DELETE FROM users WHERE id = ?').run(login.id); // its extra sites go with it, but the request still holds the row
+  assert.deepEqual(await make(stripe).checkout(site, 'monthly'), { gone: true });
+  assert.equal(stripe.calls.length, 0);
+});

@@ -79,25 +79,33 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
       .run({ until, fulfilled: Number(['active', 'trialing'].includes(sub.status) && until > Date.now()), id: login.id });
   }
 
-  // { url } to send the member to Stripe Checkout, or { already: true } while they support or a subscription is live.
+  // { url } to send the member to Stripe Checkout, { already: true } while they support or a subscription is live, or
+  // { gone: true } when the login was deleted while Stripe answered.
   // Throws when Stripe can't be reached. One login's checkouts run one at a time, so two at once can't both find no open
   // checkout and each make one: the second waits, then reuses what the first made.
   // shortcut: the queue is per process, which covers the single app container; use Stripe idempotency keys if the app ever runs as several
   const queues = keyedQueue(); // by login id; a failed checkout still lets the next one go
   function checkout(site, plan) {
-    const id = logins.loginOf(site).id;
-    return queues.run(id, () => checkoutNow(id, plan));
+    const login = logins.loginOf(site); // none when an extra site's login was deleted meanwhile
+    if (!login) return Promise.resolve({ gone: true });
+    return queues.run(login.id, () => checkoutNow(login.id, plan));
   }
   async function checkoutNow(id, plan) {
     let login = byId.get(id); // as the checkout before it left it
+    if (!login) return { gone: true };
     if (login.supporter_until > Date.now() && login.stripe_customer_id) return { already: true };
+    // after each wait on Stripe the login may have been deleted, and its id taken by a new login: this one's id and signup
+    // time say it is still the same login, never the id alone
+    const same = db.prepare('SELECT * FROM users WHERE id = ? AND created_at = ?');
+    const stillHere = () => same.get(login.id, login.created_at);
     // one Stripe customer per login, made before checkout, so a second tab or a payment the webhook hasn't reported yet
     // finds the same customer: an open checkout is reused and a live subscription refuses another
     if (!login.stripe_customer_id) {
       const customer = await stripe.customers.create({ email: login.email, metadata: { user_id: String(login.id) } });
-      // two requests at once: the first stored wins, the other customer is left unused
-      db.prepare("UPDATE users SET stripe_customer_id = ? WHERE id = ? AND stripe_customer_id = ''").run(customer.id, login.id);
-      login = byId.get(login.id);
+      // two requests at once: the first stored wins, the other customer is left unused; so is this one if the login is gone
+      db.prepare("UPDATE users SET stripe_customer_id = ? WHERE id = ? AND created_at = ? AND stripe_customer_id = ''").run(customer.id, login.id, login.created_at);
+      login = stillHere();
+      if (!login) return { gone: true };
     }
     for await (const sub of stripe.subscriptions.list({ customer: login.stripe_customer_id, status: 'all', limit: 100 })) {
       if (LIVE.includes(sub.status)) return { already: true };
@@ -111,6 +119,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     }
     // only after every page has no matching checkout, drop the other plans so the member can switch
     for (const id of openIds) await stripe.checkout.sessions.expire(id);
+    if (!stillHere()) return { gone: true };
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
       line_items: [{ price, quantity: 1 }],
@@ -132,7 +141,8 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     return (await stripe.billingPortal.sessions.create({ customer: login.stripe_customer_id, return_url: `${cfg.BASE_URL}/dashboard/support` })).url;
   }
 
-  // users.id is reused after a deletion and Stripe retries events for days, so a session must be proven to belong to this login.
+  // users.id was reused after a deletion before src/db.js made ids never reused, and Stripe retries events for days, so a session
+  // must be proven to belong to this login.
   // Checkout stamps each session with a nonce derived from the login's id and signup time (keyed with the webhook secret), which
   // a reused id can never reproduce: no clocks compared. Sessions made before the nonce existed fall back to "made after the
   // login signed up". A mismatch is logged and ignored (Stripe still gets a 2xx), and a login keeps a customer it already has.
