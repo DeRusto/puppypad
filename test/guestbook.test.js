@@ -231,3 +231,11 @@ test('sweep erases entry addresses and expires blocks after 90 days', () => {
   guestbook.sweep();
   assert.deepEqual(guestbook.blocked(site), [fresh.ip]);
 });
+
+test('guestbook page: input and textarea font is 16px so iOS Safari does not zoom on focus', () => {
+  const views = require('../src/views');
+  const html = views.guestbook({ BASE_URL: 'http://pad.test', SITE_NAME: 'Pad' }, { rows: [], page: 1, pages: 1 }, null);
+  const rule = html.match(/input,textarea\{([^}]*)\}/);
+  assert.ok(rule, 'input,textarea rule present');
+  assert.match(rule[1], /font:16px /);
+});
