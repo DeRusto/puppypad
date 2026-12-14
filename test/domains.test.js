@@ -227,6 +227,67 @@ test('a verified claim that never got a certificate ends as uncertified after 7 
   assert.equal(domains.ask(c.host), false);
 });
 
+test('a verified claim whose TXT record vanished before going live ends as dns_failed, not uncertified, keeping the failed check as its reason', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  await domains.housekeeping(); // the hourly retry records the DNS failure
+  assert.equal(domains.claimOf(s).last_error, 'TXT record not found');
+  set(c, { created_at: Date.now() - 8 * DAY });
+  await domains.housekeeping();
+  const after = domains.claimOf(s);
+  assert.equal(after.state, 'ended');
+  assert.equal(after.end_reason, 'dns_failed');
+  assert.equal(after.last_error, 'TXT record not found');
+});
+
+test('a verified claim whose DNS recovered but whose HTTPS keeps failing ends as uncertified, not dns_failed', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  await domains.housekeeping(); // DNS failure recorded
+  point(c); // records back
+  set(c, { checked_at: Date.now() - 2 * 3600e3 });
+  await domains.housekeeping(); // DNS passes, HTTPS still fails
+  set(c, { created_at: Date.now() - 8 * DAY });
+  await domains.housekeeping();
+  assert.equal(domains.claimOf(s).end_reason, 'uncertified');
+});
+
+test('a verified claim whose TXT is back but whose address lookup is unavailable keeps the TXT pass and ends with a resolver reason, not a record to fix', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  await domains.housekeeping();
+  assert.equal(domains.claimOf(s).txt_ok, 0);
+  point(c); // the TXT record is back
+  world.baseLookup = 'empty'; // our own address can't be looked up, so the address check is deferred
+  try {
+    set(c, { checked_at: Date.now() - 2 * 3600e3 });
+    await domains.housekeeping();
+    assert.equal(domains.claimOf(s).txt_ok, 1); // the confirmed pass is saved though the claim stays verified
+    assert.equal(domains.claimOf(s).state, 'verified');
+    set(c, { created_at: Date.now() - 8 * DAY });
+    await domains.housekeeping();
+  } finally { world.baseLookup = 'ok'; }
+  const after = domains.claimOf(s);
+  assert.equal(after.end_reason, 'dns_unchecked');
+  assert.doesNotMatch(after.last_error, /TXT record not found/);
+});
+
+test('a verified claim whose TXT failed earlier and whose TXT lookup is now unavailable ends with a resolver reason, not the stale TXT failure', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  await domains.housekeeping(); // TXT failure recorded; addresses still pass
+  assert.equal(domains.claimOf(s).txt_ok, 0);
+  const saved = net.txt;
+  net.txt = async () => null; // the TXT lookup is unavailable
+  try {
+    set(c, { checked_at: Date.now() - 2 * 3600e3 });
+    await domains.housekeeping();
+    set(c, { created_at: Date.now() - 8 * DAY });
+    await domains.housekeeping();
+  } finally { net.txt = saved; }
+  assert.equal(domains.claimOf(s).end_reason, 'dns_unchecked');
+});
+
 test('a pending claim not live after 7 days expires; a failing one ends after 30 days', async () => {
   const s = site();
   const c = claim(s);

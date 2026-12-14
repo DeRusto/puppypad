@@ -13,6 +13,7 @@ const PENDING_DAYS = 7; // a claim not live this long after it was added ends as
 const FAILING_DAYS = 30; // a failing claim nobody fixes ends as abandoned
 const GRACE_DAYS = 30; // a lapsed supporter's claims keep working this long
 const MISSES = 3; // daily checks in a row that fail before a live claim is failing
+const DNS_UNCHECKED = "we couldn't look up your DNS records just now"; // a retry with one record confirmed and the other lookup unavailable
 const HTTPS_ERROR = "the certificate couldn't be issued; check for a CAA record that leaves out Let's Encrypt";
 const HELD = ['verified', 'live', 'failing']; // one Site at a time holds a host in these (idx_domains_held in src/db.js)
 const CERTIFIED = ['verified', 'live']; // Caddy may get a certificate, and nobody else may add the host
@@ -126,9 +127,14 @@ function createDomains({ cfg, logins, sendMail, net }) {
   async function retryLive(c, mine) {
     const p = await checkDns(c, mine);
     const cur = byId.get(c.id);
-    if (cur?.state !== 'verified' || p.deferred) return;
-    if (p.error) return void update(c, { ...dnsFields(p, cur), checked_at: Date.now() });
-    await goLive(c);
+    if (cur?.state !== 'verified') return;
+    if (p.deferred) { // not judged, but a newly confirmed record is kept, and the rest is said to be unchecked
+      const { txt_ok, addrs_ok } = dnsFields(p, cur);
+      if (!(txt_ok && addrs_ok) || txt_ok !== cur.txt_ok || addrs_ok !== cur.addrs_ok) update(c, { txt_ok, addrs_ok, last_error: DNS_UNCHECKED }); // an old failure isn't evidence now
+      return;
+    }
+    update(c, { ...dnsFields(p, cur), checked_at: Date.now() }); // DNS passing is recorded too, so a failed HTTPS try later isn't blamed on old DNS flags
+    if (!p.error) await goLive(c);
   }
 
   // a pending claim: both proofs pass -> verified, taking over a failing holder; the first to verify wins
@@ -211,6 +217,13 @@ function createDomains({ cfg, logins, sendMail, net }) {
     return c;
   }
 
+  // why a claim that never went live ends: a verified one whose last DNS check passed only lacked a certificate
+  const expiryReason = (c) => {
+    if (c.state !== 'verified') return 'expired';
+    if (c.last_error === DNS_UNCHECKED) return 'dns_unchecked';
+    return c.txt_ok && c.addrs_ok ? 'uncertified' : 'dns_failed';
+  };
+
   // the hourly run: lapses, expiries, pending and verified claims, the day's re-checks, then abandonments
   let running = false; // a run still going when the next hour comes means that one is skipped
   async function housekeeping(t = Date.now()) {
@@ -247,7 +260,7 @@ function createDomains({ cfg, logins, sendMail, net }) {
         mailTo(c, `${c.host} keeps working until ${day(ends)}`, `Your support ended. ${c.host} keeps working until ${day(ends)}, then your site goes back to ${sub(site)}. Renew to keep it: ${cfg.BASE_URL}/dashboard/support`);
       }
     }
-    for (const c of active(`AND state IN ('pending', 'verified') AND created_at < ${t - PENDING_DAYS * DAY}`)) end(c, c.state === 'verified' ? 'uncertified' : 'expired');
+    for (const c of active(`AND state IN ('pending', 'verified') AND created_at < ${t - PENDING_DAYS * DAY}`)) end(c, expiryReason(c));
     const verifiedNow = new Set(); // already had this run's HTTPS request
     for (const c of active("AND state = 'pending'")) { await verify(c, mine); verifiedNow.add(c.id); }
     for (const c of active("AND state = 'verified'")) if (!verifiedNow.has(c.id)) await retryLive(c, mine);

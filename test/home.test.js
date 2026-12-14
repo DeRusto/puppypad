@@ -39,12 +39,23 @@ test('with no sites the home page shows one empty-state line and no dog park lin
   const html = (await get('/')).text;
   assert.equal(html.split('The pad is clean. Make the first mess.').length - 1, 1);
   assert.doesNotMatch(html, /See them all in the dog park/);
+  assert.doesNotMatch(html, /fetch a random pad/);
+  assert.doesNotMatch(html, /Fetch a random pad/); // nor in the shared nav
+});
+
+test('with no sites a direct visit to /random says so instead of redirecting home', async () => {
+  const res = await get('/random');
+  assert.equal(res.status, 200);
+  assert.match(res.text, /No pads to fetch yet/);
 });
 
 test('with sites the home page links to the dog park and drops the empty state', async () => {
   addSites(3, 'few');
   const html = (await get('/')).text;
   assert.match(html, /See them all in the dog park/);
+  assert.match(html, /fetch a random pad first/);
+  assert.match(html, /<a href="\/random">Fetch a random pad<\/a>/);
+  assert.equal((await get('/random')).status, 302);
   assert.doesNotMatch(html, /The pad is clean/);
 });
 

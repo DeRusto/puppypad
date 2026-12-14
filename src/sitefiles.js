@@ -57,10 +57,29 @@ async function listFiles(dir) {
 // What a browser reads as markup, in one pass over a page: comments and the contents of raw-text and inert elements are
 // skipped, and each real start tag is returned with its attributes. Names are lower-cased, a repeated attribute keeps
 // its first value (as the browser does). Nothing is fetched or run.
-// shortcut: not a full HTML tokenizer (no nested <template>); enough to keep inert text out of the link check.
+// shortcut: not a full HTML tokenizer (only <template> nesting is tracked); enough to keep inert text out of the link check.
 const HTML_TOKEN = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
 const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
 const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
+// Where the contents of an inert element end (the start of its closing tag, or the end of the page). A template can
+// nest, so its closing tag is the one matching its depth; tag-like text in comments and in the raw text of an
+// element inside it or in a quoted attribute doesn't count.
+function inertEnd(html, tag, from) {
+  const edge = tag === 'template'
+    ? /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)(?:"[^"]*"|'[^']*'|[^'">])*>?/gi
+    : new RegExp(`</${tag}[\\s/>]`, 'ig');
+  edge.lastIndex = from;
+  let depth = 1;
+  for (let e; (e = edge.exec(html));) {
+    if (tag !== 'template') return e.index;
+    const name = e[2]?.toLowerCase();
+    if (!name) continue; // a comment
+    if (name === 'template') depth += e[1] ? -1 : 1;
+    else if (!e[1] && INERT_ELEMENTS.has(name)) edge.lastIndex = inertEnd(html, name, edge.lastIndex);
+    if (!depth) return e.index;
+  }
+  return html.length;
+}
 function* htmlTags(html) {
   HTML_TOKEN.lastIndex = 0;
   for (let m; (m = HTML_TOKEN.exec(html));) {
@@ -70,9 +89,7 @@ function* htmlTags(html) {
     for (const a of m[2].matchAll(HTML_ATTR)) attrs[a[1].toLowerCase()] ??= (a[2] ?? a[3] ?? a[4] ?? '');
     yield { tag, attrs };
     if (INERT_ELEMENTS.has(tag)) { // its contents are text up to the closing tag, or the end of the page
-      const close = new RegExp(`</${tag}[\\s/>]`, 'ig');
-      close.lastIndex = HTML_TOKEN.lastIndex;
-      HTML_TOKEN.lastIndex = close.exec(html)?.index ?? html.length;
+      HTML_TOKEN.lastIndex = inertEnd(html, tag, HTML_TOKEN.lastIndex);
     }
   }
 }

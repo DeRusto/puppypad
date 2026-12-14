@@ -328,6 +328,22 @@ test('the dashboard tells an expired pending claim to redo DNS, and an uncertifi
   assert.doesNotMatch(page, /never verified/);
 });
 
+test('the dashboard names the failed record check when a verified claim lost its DNS before going live', async () => {
+  const m = await liveAt('dnsdog', 'dnslost.example');
+  db.prepare("UPDATE custom_domains SET state = 'ended', end_reason = 'dns_failed', last_error = 'TXT record not found', ended_at = ?").run(Date.now());
+  const page = await dash(m);
+  assert.match(page, /<b>dnslost\.example<\/b>.*TXT record not found/s);
+  assert.doesNotMatch(page, /DNS checked out|CAA records/);
+});
+
+test('the dashboard does not blame a record when a verified claim ended with its DNS unchecked', async () => {
+  const m = await liveAt('uncheckdog', 'unchecked.example');
+  db.prepare("UPDATE custom_domains SET state = 'ended', end_reason = 'dns_unchecked', ended_at = ?").run(Date.now());
+  const page = await dash(m);
+  assert.match(page, /<b>unchecked\.example<\/b>.*could not check/s);
+  assert.doesNotMatch(page, /DNS checked out|CAA records/);
+});
+
 test('a member whose support lapsed still sees why their domain ended', async () => {
   const m = await liveAt('lapsedog', 'lapse.example');
   db.prepare('UPDATE users SET supporter_until = ? WHERE username = ?').run(Date.now() - 31 * 86400000, 'lapsedog');
