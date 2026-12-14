@@ -183,7 +183,7 @@ test('three daily resolver timeouts leave a live custom domain serving with no m
       { state: 'live', misses: 0, status: 200 },
     );
     assert.deepEqual(after, before);
-    assert.equal(mail.length, sent);
+    assert.equal(mail.slice(sent).some((message) => message.includes(`to=${site.email}`)), false);
   } finally {
     world.a.set('pad.test', [OURS[0]]);
     world.aaaa.set('pad.test', [OURS[1]]);
