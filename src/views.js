@@ -80,7 +80,7 @@ const ATOM_LINK = (title, href) => `<link rel="alternate" type="application/atom
 const home = (ctx, { sotw, picks, recent, newest, total, supporters = 0 }) => layout(ctx, 'Home', `
 <section class="box split"><div><h2>A free homepage, old-web style</h2>
 <p class="lead">Sign up and you get <code>yourname.${esc(ctx.cfg.BASE_HOST)}</code>, ${ctx.cfg.QUOTA_MB} MB of space, a code editor with live preview, a hit counter and a guestbook. No templates, no algorithm. Write your own HTML, and do not worry about making a mess. That is what the pad is for.</p>
-<div class="cta"><a class="btn big" href="/signup">Get a free pad</a><a href="/random">or fetch a random pad first</a></div>
+<div class="cta"><a class="btn big" href="/signup">Get a free pad</a>${recent.length ? `<a href="/random">or fetch a random pad first</a>` : ''}</div>
 <ul class="stamps"><li class="stamp">${ctx.cfg.QUOTA_MB} MB free</li><li class="stamp">Live preview editor</li><li class="stamp">Hit counter</li><li class="stamp">Guestbook</li><li class="stamp">No algorithm</li></ul>
 ${total >= PADS_COUNT_MIN ? `<p class="note">${total} pad${total === 1 ? '' : 's'} in use so far${supporters ? `, kept running by ${supporters} supporter${supporters === 1 ? '' : 's'} (<a href="${ctx.user ? '/dashboard/support' : '/support'}">chip in</a>)` : ''}</p>` : ''}</div>
 <img class="wave" src="/img/pup-hero-180.webp" srcset="/img/pup-hero-180.webp 180w, /img/pup-hero-360.webp 360w" sizes="180px" alt="Cartoon puppy waving from a puppy pad" width="180" height="143"></section>
@@ -452,6 +452,7 @@ function domainStatus(ctx, user, c, d) {
     return ['note', {
       expired: `${h} was never verified, so we dropped the claim on ${ymd(c.ended_at)}. Add it again to get a new TXT record.`,
       uncertified: `${h} was dropped on ${ymd(c.ended_at)}. Your DNS checked out, but we could not get a certificate for it in ${PENDING_DAYS} days. Check that your CAA records, if you have any, allow letsencrypt.org, then add it again to try again.`,
+      dns_failed: `${h} was dropped on ${ymd(c.ended_at)}. It was verified, but a later check failed: ${esc(c.last_error)}, and it never went live in ${PENDING_DAYS} days. Fix that record, then add it again.`,
       lapsed: `${h} was removed on ${ymd(c.ended_at)} because support ended ${GRACE_DAYS} days before. Your site is at ${sub}.`,
       abandoned: `${h} was removed on ${ymd(c.ended_at)} after ${FAILING_DAYS} days of failing checks. Your site is at ${sub}.`,
       moved: `Another site proved it owns ${h} on ${ymd(c.ended_at)}. Your site is back at ${sub}.`,

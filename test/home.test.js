@@ -39,12 +39,14 @@ test('with no sites the home page shows one empty-state line and no dog park lin
   const html = (await get('/')).text;
   assert.equal(html.split('The pad is clean. Make the first mess.').length - 1, 1);
   assert.doesNotMatch(html, /See them all in the dog park/);
+  assert.doesNotMatch(html, /fetch a random pad/);
 });
 
 test('with sites the home page links to the dog park and drops the empty state', async () => {
   addSites(3, 'few');
   const html = (await get('/')).text;
   assert.match(html, /See them all in the dog park/);
+  assert.match(html, /fetch a random pad first/);
   assert.doesNotMatch(html, /The pad is clean/);
 });
 

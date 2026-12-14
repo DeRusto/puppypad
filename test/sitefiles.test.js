@@ -298,6 +298,13 @@ test('brokenLinks ignores text a browser never reads as an attribute, but still 
   assert.deepEqual(broken, ['missing.js', 'gone-after-comments.html', '/also-gone']);
 });
 
+test('brokenLinks skips assets in an outer template after a nested one, and still reports a missing image outside', async () => {
+  const site = await newSite();
+  files.write(site, 'index.html', '<template><template><img src="inner.png"></template><img src="outer.png"></template><img src="outside.png">');
+  const broken = (await files.brokenLinks(site)).map((b) => b.link);
+  assert.deepEqual(broken, ['outside.png']);
+});
+
 test('brokenLinks: a commented-out <base> changes nothing, and an unterminated comment or script runs to the end of the page', async () => {
   const site = await newSite();
   files.write(site, 'pics/cat.png', 'x');

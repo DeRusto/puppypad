@@ -57,7 +57,7 @@ async function listFiles(dir) {
 // What a browser reads as markup, in one pass over a page: comments and the contents of raw-text and inert elements are
 // skipped, and each real start tag is returned with its attributes. Names are lower-cased, a repeated attribute keeps
 // its first value (as the browser does). Nothing is fetched or run.
-// shortcut: not a full HTML tokenizer (no nested <template>); enough to keep inert text out of the link check.
+// shortcut: not a full HTML tokenizer (only <template> nesting is tracked); enough to keep inert text out of the link check.
 const HTML_TOKEN = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
 const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
 const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
@@ -70,9 +70,17 @@ function* htmlTags(html) {
     for (const a of m[2].matchAll(HTML_ATTR)) attrs[a[1].toLowerCase()] ??= (a[2] ?? a[3] ?? a[4] ?? '');
     yield { tag, attrs };
     if (INERT_ELEMENTS.has(tag)) { // its contents are text up to the closing tag, or the end of the page
-      const close = new RegExp(`</${tag}[\\s/>]`, 'ig');
-      close.lastIndex = HTML_TOKEN.lastIndex;
-      HTML_TOKEN.lastIndex = close.exec(html)?.index ?? html.length;
+      // a template can nest: its contents run to the closing tag that matches this one
+      const edge = new RegExp(`<(/?)${tag}[\\s/>]`, 'ig');
+      edge.lastIndex = HTML_TOKEN.lastIndex;
+      let depth = 1;
+      let end = html.length;
+      for (let e; (e = edge.exec(html));) {
+        if (e[1]) depth--;
+        else if (tag === 'template') depth++;
+        if (!depth) { end = e.index; break; }
+      }
+      HTML_TOKEN.lastIndex = end;
     }
   }
 }

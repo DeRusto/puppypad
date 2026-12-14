@@ -227,6 +227,19 @@ test('a verified claim that never got a certificate ends as uncertified after 7 
   assert.equal(domains.ask(c.host), false);
 });
 
+test('a verified claim whose TXT record vanished before going live ends as dns_failed, not uncertified, keeping the failed check as its reason', async () => {
+  const { s, c } = await verifiedAwaitingRetry();
+  world.txt.delete(`_puppypad.${c.host}`);
+  await domains.housekeeping(); // the hourly retry records the DNS failure
+  assert.equal(domains.claimOf(s).last_error, 'TXT record not found');
+  set(c, { created_at: Date.now() - 8 * DAY });
+  await domains.housekeeping();
+  const after = domains.claimOf(s);
+  assert.equal(after.state, 'ended');
+  assert.equal(after.end_reason, 'dns_failed');
+  assert.equal(after.last_error, 'TXT record not found');
+});
+
 test('a pending claim not live after 7 days expires; a failing one ends after 30 days', async () => {
   const s = site();
   const c = claim(s);
