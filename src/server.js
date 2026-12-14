@@ -1291,7 +1291,8 @@ main.post('/dashboard/delete-account', auth, async (req, res) => {
   }
   if (billing && !(await billing.cancel(req.ctx.user))) return showDashboard(req, res, { err: 'Stripe could not be reached to cancel your supporter payments, so nothing was deleted. Try again in a little while.' }, 502);
   if (!req.session.current({ takenDown: true })) return res.redirect('/login'); // signed out while Stripe answered (a take-down ends every session too)
-  logins.remove(req.ctx.user);
+  // renamed while Stripe answered: nothing was deleted, so don't say it was
+  if (!logins.remove(req.ctx.user)) return showDashboard(req, res, { err: 'Your site changed while Stripe answered, so nothing was deleted. Try again.' }, 409);
   clearSession(res);
   res.send(V.notices.accountDeleted(req.ctx));
 });

@@ -28,6 +28,7 @@ CREATE TABLE users (
 CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, csrf TEXT NOT NULL, expires INTEGER NOT NULL);
 CREATE TABLE guestbook (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL, message TEXT NOT NULL, ip TEXT, created_at INTEGER NOT NULL);
 CREATE TABLE follows (follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, followed_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at INTEGER NOT NULL, PRIMARY KEY (follower_id, followed_id));
+CREATE TABLE card_styles (user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, source TEXT NOT NULL, css TEXT, error TEXT, art TEXT NOT NULL DEFAULT '[]', version INTEGER NOT NULL, updated_at INTEGER NOT NULL);
 CREATE INDEX idx_users_updated ON users(updated_at);
 `);
   const add = db.prepare("INSERT INTO users (id, username, email, pw_hash, created_at, updated_at) VALUES (?, ?, ?, 'h', ?, ?)");
@@ -36,6 +37,7 @@ CREATE INDEX idx_users_updated ON users(updated_at);
   db.prepare("INSERT INTO sessions VALUES ('s7', 7, 'c', 9999999999999)").run();
   db.prepare("INSERT INTO guestbook (user_id, name, message, created_at) VALUES (4, 'pal', 'hi', 1)").run();
   db.prepare('INSERT INTO follows VALUES (1, 7, 1)').run();
+  db.prepare("INSERT INTO card_styles (user_id, source, version, updated_at) VALUES (7, 'a{}', 1, 1)").run();
   db.close();
   return dir;
 }
@@ -59,6 +61,9 @@ test('startup makes users ids never reused, keeping every row, id, index and ref
   // the rows that point at users still do, and still go with their user
   assert.deepEqual(db.prepare('SELECT user_id FROM sessions').all(), [{ user_id: 7 }]);
   assert.deepEqual(db.prepare('SELECT user_id FROM guestbook').all(), [{ user_id: 4 }]);
+  assert.deepEqual(db.prepare('SELECT user_id FROM card_styles').all(), [{ user_id: 7 }]);
+  // an extra site points at its login through the column a later step added; it survives the rebuild and goes with its login
+  db.prepare("INSERT INTO users (id, username, email, pw_hash, login_id, created_at, updated_at) VALUES (5, 'epsilon', 'epsilon@x.test', 'h', 7, 0, 0)").run();
   assert.deepEqual(db.pragma('foreign_key_check'), []);
   const indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'users' AND sql IS NOT NULL ORDER BY name").all().map((r) => r.name);
   for (const name of ['idx_users_api_key', 'idx_users_login', 'idx_users_stripe', 'idx_users_supporter', 'idx_users_updated']) assert.ok(indexes.includes(name), name);
@@ -69,6 +74,8 @@ test('startup makes users ids never reused, keeping every row, id, index and ref
   db.prepare('DELETE FROM users WHERE id = 7').run();
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM sessions').get(), { n: 0 });
   assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM follows').get(), { n: 0 });
+  assert.deepEqual(db.prepare('SELECT COUNT(*) AS n FROM card_styles').get(), { n: 0 });
+  assert.equal(db.prepare('SELECT id FROM users WHERE id = 5').get(), undefined);
   const { lastInsertRowid } = db.prepare("INSERT INTO users (username, email, pw_hash, created_at, updated_at) VALUES ('theta', 'theta@x.test', 'h', 0, 0)").run();
   assert.equal(lastInsertRowid, 8);
   db.close();

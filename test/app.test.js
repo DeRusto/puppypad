@@ -3336,3 +3336,18 @@ test('an admin delete paused on Stripe while a retry finishes it never deletes t
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM admin_log WHERE action = 'delete' AND site = ?").get(doomed).n, 1);
   }
 });
+
+test('a member deleting their account while it is renamed during Stripe keeps it, and is told nothing was deleted', async () => {
+  const m = await member('selfdel');
+  db.prepare("UPDATE users SET stripe_customer_id = 'cus_selfdel' WHERE username = 'selfdel'").run();
+  const stripeWait = pauseList(stripe.checkout.sessions, 'list');
+  const going = req('post', '/dashboard/delete-account').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, password: 'longpassword1' }).then((r) => r);
+  try {
+    await stripeWait.paused;
+    db.prepare("UPDATE users SET username = 'selfdel-new' WHERE username = 'selfdel'").run();
+  } finally { stripeWait.release(); }
+  const res = await going;
+  assert.equal(res.status, 409);
+  assert.match(res.text, /nothing was deleted/);
+  assert.ok(db.prepare("SELECT 1 FROM users WHERE username = 'selfdel-new'").get());
+});
