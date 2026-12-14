@@ -7,11 +7,12 @@ const path = require('path');
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'puppypad-reports-'));
 // A database from before reports had site_id: one Site still there, one deleted, and one deleted whose name a new
-// Site claimed after the hold (it signed up at 2000, after the old owner's reports at 1000)
+// Site claimed after the hold (it signed up at 2000, after the old owner's reports at 1000), one an older Site renamed
+// into after the hold, and one whose report followed its own rename
 const old = new Database(path.join(process.env.DATA_DIR, 'puppypad.db'));
 old.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL,
   verified INTEGER NOT NULL DEFAULT 0, banned INTEGER NOT NULL DEFAULT 0, ban_reason TEXT, tagline TEXT NOT NULL DEFAULT '', hits INTEGER NOT NULL DEFAULT 0,
-  signup_ip TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+  signup_ip TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, renamed_at INTEGER NOT NULL DEFAULT 0);
   CREATE TABLE reports (id INTEGER PRIMARY KEY, site TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, reporter_email TEXT, ip TEXT,
   status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL);
   INSERT INTO users (id, username, email, pw_hash, verified, created_at, updated_at) VALUES (1, 'still-here', 's@x.test', 'h', 1, 0, 0);
@@ -20,7 +21,11 @@ old.exec(`CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNI
   INSERT INTO reports (id, site, reason, details, created_at) VALUES (2, 'long-gone', 'Spam', 'x', 1000);
   INSERT INTO reports (id, site, reason, details, status, created_at) VALUES (3, 'long-gone', 'Spam', 'x', 'closed', 1000);
   INSERT INTO reports (id, site, reason, details, created_at) VALUES (4, 'claimed-again', 'Auto-flag', 'old owner', 1000);
-  INSERT INTO reports (id, site, reason, details, created_at) VALUES (5, 'claimed-again', 'Spam', 'new owner', 3000);`);
+  INSERT INTO reports (id, site, reason, details, created_at) VALUES (5, 'claimed-again', 'Spam', 'new owner', 3000);
+  INSERT INTO users (id, username, email, pw_hash, verified, created_at, updated_at, renamed_at) VALUES (3, 'renamed-into', 'r@x.test', 'h', 1, 0, 0, ${1000 + 91 * 86400000});
+  INSERT INTO reports (id, site, reason, details, created_at) VALUES (6, 'renamed-into', 'Spam', 'old owner', 1000);
+  INSERT INTO users (id, username, email, pw_hash, verified, created_at, updated_at, renamed_at) VALUES (4, 'renamed-since', 'n@x.test', 'h', 1, 0, 0, 1500);
+  INSERT INTO reports (id, site, reason, details, created_at) VALUES (7, 'renamed-since', 'Spam', 'moved along', 1000);`);
 old.close();
 const { db } = require('../src/db'); // starts the way the app does
 const { PER_PAGE } = require('../src/util');
@@ -40,14 +45,16 @@ const site = (username) => {
 const addReport = (s, fields = {}) => db.prepare("INSERT INTO reports (site, site_id, reason, details, created_at) VALUES (?, ?, 'Spam', ?, 0)")
   .run(s.username, s.id, fields.details || 'x').lastInsertRowid;
 
-test('startup ties old reports to their Site by id, and orphans open ones whose Site is gone or whose name was claimed again', () => {
+test('startup ties old reports to their Site by id, and orphans open ones whose Site is gone or whose name was claimed again, by signup or rename', () => {
   const byId = (id) => db.prepare('SELECT site_id, status FROM reports WHERE id = ?').get(id);
   assert.deepEqual(byId(1), { site_id: 1, status: 'open' });
   assert.deepEqual(byId(2), { site_id: null, status: 'orphaned' });
   assert.deepEqual(byId(3), { site_id: null, status: 'closed' }); // closed history stays closed
   assert.deepEqual(byId(4), { site_id: null, status: 'orphaned' }); // filed before the new owner signed up
   assert.deepEqual(byId(5), { site_id: 2, status: 'open' });
-  db.prepare("UPDATE reports SET status = 'closed' WHERE id IN (1, 5)").run();
+  assert.deepEqual(byId(6), { site_id: null, status: 'orphaned' }); // a rename more than the hold after it: another owner's
+  assert.deepEqual(byId(7), { site_id: 4, status: 'open' }); // the Site's own report, moved along by its rename
+  db.prepare("UPDATE reports SET status = 'closed' WHERE id IN (1, 5, 7)").run();
 });
 
 test('file stores a visitor report with its reporter and mails abuse', async () => {

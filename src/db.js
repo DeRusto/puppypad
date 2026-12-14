@@ -234,12 +234,14 @@ function neverReuseUserIds() {
 neverReuseUserIds();
 
 // a report belongs to its Site by id (src/reports.js). Reports made before site_id, or by an older release, get the
-// Site that has their name now, unless that Site signed up after the report (a name claimed again after its hold);
-// an open one left with no Site is orphaned, so it can't attach to whoever claims the name next. The signup-time test is safe because a
-// name is claimed again only after its last owner was deleted, so after every report that owner had
+// Site that has their name now, unless that Site took the name later (a name claimed again after its 90-day hold, as
+// NAME_HOLD in src/names.js): it signed up after the report, or renamed more than the hold after it. Reports always
+// moved along with a rename, so a rename sooner than that carried the Site's own reports to its new name. An open one
+// left with no Site is orphaned, so it can't attach to whoever claims the name next. Shortcut: a Site's own report that
+// sat open past the hold before a rename is orphaned too, rather than risk handing it to the wrong Site
 if (!db.prepare('PRAGMA table_info(reports)').all().some((c) => c.name === 'site_id')) db.exec('ALTER TABLE reports ADD COLUMN site_id INTEGER');
 db.transaction(() => {
-  db.exec(`UPDATE reports SET site_id = (SELECT u.id FROM users u WHERE u.username = reports.site AND u.created_at <= reports.created_at)
+  db.exec(`UPDATE reports SET site_id = (SELECT u.id FROM users u WHERE u.username = reports.site AND u.created_at <= reports.created_at AND u.renamed_at < reports.created_at + 90 * 86400000)
     WHERE site_id IS NULL AND status = 'open'`);
   db.exec("UPDATE reports SET status = 'orphaned' WHERE site_id IS NULL AND status = 'open'");
 })();
