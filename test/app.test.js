@@ -8,7 +8,7 @@ const request = require('supertest');
 // fresh data folder and config before the app loads
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'puppypad-test-'));
 process.env.BASE_URL = 'http://pad.test';
-process.env.ADMIN_EMAILS = 'boss@example.com,fold@example.com,ban@example.com,delboss@example.com';
+process.env.ADMIN_EMAILS = 'boss@example.com,fold@example.com,ban@example.com,delboss@example.com,queuemod@example.com';
 process.env.SHOT_TOKEN = 'test-shot-token';
 process.env.QUOTA_MB = '1';
 process.env.MAX_FILE_MB = '1';
@@ -3498,4 +3498,20 @@ test('a deletion that Stripe turns away leaves checkout and rename working', asy
   assert.match(go.headers.location, /checkout\.stripe\.com/);
   const renamed = await req('post', '/dashboard/rename').set('Cookie', m.cookie).type('form').send({ _csrf: m.csrf, username: 'raceok-new', password: 'longpassword1' });
   assert.match(renamed.headers.location, /^\/dashboard\?ok=/);
+});
+
+test('an unassigned report shows the reported name as plain text and a moderator can close it', async () => {
+  const boss = await member('queuemod');
+  await member('queue-name');
+  const { lastInsertRowid: id } = db.prepare(`INSERT INTO reports (site, reason, details, created_at)
+    VALUES ('queue-name', 'Spam', 'Legacy report with uncertain ownership', ?)`).run(Date.now());
+  const queue = async () => (await req('get', '/admin').set('Cookie', boss.cookie)).text.split('<section class="box" id="reports">')[1].split('</section>')[0];
+  const row = (await queue()).split('</tr>').find((r) => r.includes('Legacy report with uncertain ownership'));
+  assert.match(row, /<tr><td>queue-name <small>\(unassigned\)<\/small>/);
+  assert.doesNotMatch(row, /<a\b/);
+  assert.match(row, /<button class="link">close<\/button>/);
+
+  const closed = await req('post', '/admin/report-close').set('Cookie', boss.cookie).type('form').send({ _csrf: boss.csrf, id });
+  assert.equal(closed.status, 302);
+  assert.doesNotMatch(await queue(), /Legacy report with uncertain ownership/);
 });

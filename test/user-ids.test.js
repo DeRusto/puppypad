@@ -46,6 +46,8 @@ CREATE INDEX idx_users_updated ON users(updated_at);
 const startApp = (dir) => execFileSync(process.execPath, ['-e', "require('./src/db')"], { cwd: path.join(__dirname, '..'), env: { ...process.env, DATA_DIR: dir } });
 const open = (dir) => new Database(path.join(dir, 'puppypad.db'));
 const usersSql = (db) => db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().sql;
+const newLogin = (db, name) => db.prepare("INSERT INTO users (username, email, pw_hash, created_at, updated_at) VALUES (?, ?, 'h', 0, 0)")
+  .run(name, `${name}@x.test`).lastInsertRowid;
 
 test('startup makes users ids never reused, keeping every row, id, index and reference of an existing database', () => {
   const dir = oldDatabase();
@@ -96,3 +98,30 @@ test('a new database makes users ids never reused from the start', () => {
   assert.match(usersSql(db), /id INTEGER PRIMARY KEY AUTOINCREMENT/);
   db.close();
 });
+
+for (const alreadyMigrated of [false, true]) {
+  test(`startup skips a deleted login's referenced id ${alreadyMigrated ? 'after a prior rebuild' : 'when rebuilding users'}`, (t) => {
+    const dir = oldDatabase();
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    if (alreadyMigrated) startApp(dir);
+    const before = open(dir);
+    // A report keeps its Site's id on deletion. The stored reference can outlive both the Site and its held name.
+    before.exec(`CREATE TABLE IF NOT EXISTS reports (
+      id INTEGER PRIMARY KEY, site TEXT NOT NULL, reason TEXT NOT NULL, details TEXT NOT NULL, reporter_email TEXT, ip TEXT,
+      status TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL, site_id INTEGER
+    );
+    INSERT INTO reports (site, site_id, reason, details, status, created_at) VALUES ('gone', 8, 'Spam', 'x', 'orphaned', 0);`);
+    before.close();
+
+    startApp(dir);
+    const after = open(dir);
+    assert.equal(newLogin(after, 'new-login'), 9);
+    after.prepare('DELETE FROM users WHERE id = 9').run();
+    after.close();
+
+    startApp(dir);
+    const restarted = open(dir);
+    assert.equal(newLogin(restarted, 'next-login'), 10);
+    restarted.close();
+  });
+}

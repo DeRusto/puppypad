@@ -29,7 +29,7 @@ function createReports({ cfg, sendMail } = {}) {
   }
 
   // page n of the open reports, newest first, kept within the pages there are, and how many are open in all.
-  // Each row's live is its Site's name now, or null when no Site of its own is there to act on
+  // Include unassigned legacy reports. Only a matching Site id supplies a live name to link or act on.
   function open(n) {
     const count = db.prepare("SELECT COUNT(*) n FROM reports WHERE status = 'open'").get().n;
     const { page, pages } = U.pageOf(count, n);

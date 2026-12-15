@@ -202,12 +202,12 @@ if (!db.prepare('PRAGMA table_info(released_names)').all().some((c) => c.name ==
 // the files an update changed, newest first, one per line
 if (!db.prepare('PRAGMA table_info(events)').all().some((c) => c.name === 'files')) db.exec("ALTER TABLE events ADD COLUMN files TEXT NOT NULL DEFAULT ''");
 
-// users.id is never handed out twice, so a request still waiting on Stripe for a deleted login, or a late Stripe event,
-// can't land on a new login that took its id. Databases made before had a plain INTEGER PRIMARY KEY, which SQLite
-// reuses (max(id) + 1), and SQLite can't add AUTOINCREMENT in place, so the table is rebuilt once, with SQLite's own
+// AUTOINCREMENT keeps SQLite from reissuing users.id, including after deletion while a request is waiting on Stripe.
+// Databases made before had a plain INTEGER PRIMARY KEY, which reuses max(id) + 1. SQLite can't add AUTOINCREMENT
+// in place, so the table is rebuilt once, with SQLite's own
 // steps (sqlite.org/lang_altertable.html#otheralter): the same definition with AUTOINCREMENT, every row with its id,
-// its indexes, and the rows in other tables that point at it, untouched. Copying the rows sets the counter to the
-// highest id. Older releases run fine on the rebuilt table, so a downgrade needs no step in src/schema.js.
+// its indexes, and the rows in other tables that point at it, untouched. Older releases run fine on the rebuilt
+// table, so a downgrade needs no step in src/schema.js.
 function neverReuseUserIds() {
   const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
   if (/\bAUTOINCREMENT\b/i.test(sql)) return;
@@ -233,18 +233,56 @@ function neverReuseUserIds() {
 }
 neverReuseUserIds();
 
-// a report belongs to its Site by id (src/reports.js). Reports made before site_id, or by an older release, get the
-// Site that has their name now, unless that Site took the name later (a name claimed again after its 90-day hold, as
-// NAME_HOLD in src/names.js): it signed up after the report, or renamed more than the hold after it. Reports always
-// moved along with a rename, so a rename sooner than that carried the Site's own reports to its new name. An open one
-// left with no Site is orphaned, so it can't attach to whoever claims the name next. Shortcut: a Site's own report that
-// sat open past the hold before a rename is orphaned too, rather than risk handing it to the wrong Site
-if (!db.prepare('PRAGMA table_info(reports)').all().some((c) => c.name === 'site_id')) db.exec('ALTER TABLE reports ADD COLUMN site_id INTEGER');
+// A legacy report can use the current Site's id when that Site already had the name at filing time.
+// A later rename is ambiguous: the old rename moved reports by name, and unverified signups expired without
+// a name hold. Neither a short nor a long gap establishes who the report was about.
 db.transaction(() => {
-  db.exec(`UPDATE reports SET site_id = (SELECT u.id FROM users u WHERE u.username = reports.site AND u.created_at <= reports.created_at AND u.renamed_at < reports.created_at + 90 * 86400000)
-    WHERE site_id IS NULL AND status = 'open'`);
-  db.exec("UPDATE reports SET status = 'orphaned' WHERE site_id IS NULL AND status = 'open'");
-})();
+  if (!db.prepare('PRAGMA table_info(reports)').all().some((c) => c.name === 'site_id')) db.exec('ALTER TABLE reports ADD COLUMN site_id INTEGER');
+  if (db.prepare("SELECT 1 FROM kv WHERE key = 'legacy_report_ownership'").get()) return;
+
+  db.exec(`UPDATE reports AS r SET site_id = u.id FROM users AS u
+    WHERE r.site_id IS NULL AND r.status = 'open' AND u.username = r.site
+      AND u.created_at < r.created_at AND (u.renamed_at = 0 OR u.renamed_at < r.created_at)`);
+
+  // Deletion after site_id was added retains the id. A newer signup can explain a legacy orphan, unless
+  // a held name still points to the Site that renamed away while the old report was unlinked. A bare
+  // deletion hold identifies a name, and could come from a later holder. Return ambiguous rows to the
+  // queue unassigned. Record this once so an expiring hold cannot change the decision on the next startup.
+  db.exec(`UPDATE reports SET status = classified.status
+    FROM (
+      SELECT r.id, CASE
+        WHEN released.user_id IS NOT NULL AND released.released_at > r.created_at THEN 'open'
+        WHEN u.created_at > r.created_at THEN 'orphaned'
+        ELSE 'open'
+      END AS status
+      FROM reports AS r
+      LEFT JOIN users AS u ON u.username = r.site
+      LEFT JOIN released_names AS released ON released.name = r.site
+      WHERE r.site_id IS NULL AND r.status IN ('open', 'orphaned')
+    ) AS classified
+    WHERE reports.id = classified.id AND reports.status <> classified.status`);
+  db.exec("INSERT INTO kv (key, value) VALUES ('legacy_report_ownership', 1)");
+}).immediate();
 db.exec('CREATE INDEX IF NOT EXISTS idx_reports_site ON reports(site_id)');
+
+// Copying users during the rebuild seeds the sequence with the highest surviving id. Retained references can
+// be higher, even on an already rebuilt database. Include declared foreign keys (such as released_names.user_id)
+// and reports.site_id, which deliberately survives without a foreign key. admin_log stores names, and local
+// billing data only lives on users. An id with no surviving local evidence cannot be recovered here.
+db.transaction(() => {
+  const references = db.prepare(`
+    SELECT printf('SELECT MAX("%w") FROM "%w"', fk."from", s.name)
+    FROM sqlite_schema AS s JOIN pragma_foreign_key_list(s.name) AS fk
+    WHERE s.type = 'table' AND fk."table" = 'users' AND (fk."to" = 'id' OR fk."to" IS NULL)
+  `).pluck().all();
+  const highestId = db.prepare(`SELECT MAX(id) FROM (
+    SELECT MAX(id) AS id FROM users
+    UNION ALL SELECT MAX(site_id) FROM reports
+    ${references.map((select) => `UNION ALL ${select}`).join('\n')}
+  )`).pluck().safeIntegers().get();
+  if (highestId === null) return;
+  db.prepare("UPDATE sqlite_sequence SET seq = ? WHERE name = 'users' AND seq < ?").run(highestId, highestId);
+  db.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'users', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'users')").run(highestId);
+}).immediate();
 
 module.exports = { db, DATA_DIR, SITES_DIR, SHOTS_DIR };
