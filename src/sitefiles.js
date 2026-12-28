@@ -57,38 +57,93 @@ async function listFiles(dir) {
 // What a browser reads as markup, in one pass over a page: comments and the contents of raw-text and inert elements are
 // skipped, and each real start tag is returned with its attributes. Names are lower-cased, a repeated attribute keeps
 // its first value (as the browser does). Nothing is fetched or run.
-// shortcut: not a full HTML tokenizer (only <template> nesting is tracked); enough to keep inert text out of the link check.
-const HTML_TOKEN = /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
+// shortcut: not a full HTML tokenizer; track templates and foreign elements so HTML text rules are not applied to SVG or MathML.
+const HTML_TOKEN = /<!\[CDATA\[|<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)((?:"[^"]*"|'[^']*'|[^'">])*)>?/gi;
 const HTML_ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'template', 'noscript', 'title', 'xmp']);
-// Where the contents of an inert element end (the start of its closing tag, or the end of the page). A template can
-// nest, so its closing tag is the one matching its depth; tag-like text in comments and in the raw text of an
-// element inside it or in a quoted attribute doesn't count.
+const INERT_ELEMENTS = new Set(['script', 'style', 'textarea', 'noscript', 'title', 'xmp', 'plaintext']);
+// These HTML start tags leave foreign content, rather than creating another SVG/MathML element.
+const FOREIGN_BREAKOUT = new Set('b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var'.split(' '));
+// Decode numeric and commonly used named character references in attribute values, once, as in HTML.
+// This is not the complete named HTML entity table; unknown names stay as written.
+const ATTRIBUTE_ENTITIES = { amp: '&', AMP: '&', lt: '<', LT: '<', gt: '>', GT: '>', quot: '"', QUOT: '"',
+  apos: "'", nbsp: '\u00a0', sol: '/', colon: ':', num: '#', period: '.', quest: '?', equals: '=', percnt: '%',
+  lowbar: '_', UnderBar: '_', plus: '+', comma: ',', semi: ';', commat: '@', excl: '!', dollar: '$', ast: '*',
+  lpar: '(', rpar: ')', lsqb: '[', rsqb: ']', bsol: '\\', vert: '|' };
+const C1_DECODER = new TextDecoder('windows-1252');
+// URLs strip ASCII controls and spaces at their ends, not a decoded non-ASCII character.
+const trimUrl = (value) => value.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
+function decodeAttribute(value) {
+  return value.replace(/&(?:#(?:[xX]([\da-fA-F]+)|(\d+));?|([a-zA-Z][a-zA-Z0-9]*);|((?:amp|AMP|lt|LT|gt|GT|quot|QUOT|nbsp))(?![a-zA-Z0-9=]))/g,
+    (reference, hex, decimal, named, legacy) => {
+      if (hex === undefined && decimal === undefined) {
+        const name = named ?? legacy;
+        return Object.hasOwn(ATTRIBUTE_ENTITIES, name) ? ATTRIBUTE_ENTITIES[name] : reference;
+      }
+      const code = hex !== undefined ? parseInt(hex, 16) : parseInt(decimal, 10);
+      if (!code || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return '\ufffd';
+      if (code >= 0x80 && code <= 0x9f) return C1_DECODER.decode(Uint8Array.of(code));
+      return String.fromCodePoint(code);
+    });
+}
+// Where the contents of an HTML inert element end: the closing tag, or the end of the page.
 function inertEnd(html, tag, from) {
-  const edge = tag === 'template'
-    ? /<!--(?:-?>|[\s\S]*?(?:--!?>|$))|<(\/?)([a-z][^\s/>]*)(?:"[^"]*"|'[^']*'|[^'">])*>?/gi
-    : new RegExp(`</${tag}[\\s/>]`, 'ig');
+  if (tag === 'plaintext') return html.length; // even a closing </plaintext> is literal text
+  const edge = new RegExp(`</${tag}[\\s/>]`, 'ig');
   edge.lastIndex = from;
-  let depth = 1;
-  for (let e; (e = edge.exec(html));) {
-    if (tag !== 'template') return e.index;
-    const name = e[2]?.toLowerCase();
-    if (!name) continue; // a comment
-    if (name === 'template') depth += e[1] ? -1 : 1;
-    else if (!e[1] && INERT_ELEMENTS.has(name)) edge.lastIndex = inertEnd(html, name, edge.lastIndex);
-    if (!depth) return e.index;
-  }
-  return html.length;
+  return edge.exec(html)?.index ?? html.length;
 }
 function* htmlTags(html) {
   HTML_TOKEN.lastIndex = 0;
+  const foreign = [];
+  let templates = 0;
   for (let m; (m = HTML_TOKEN.exec(html));) {
-    if (!m[1]) continue; // a comment
-    const tag = m[1].toLowerCase();
+    if (!m[2]) {
+      // CDATA is literal text in foreign content, but a bogus comment in HTML.
+      if (m[0].toUpperCase() === '<![CDATA[') {
+        const end = foreign.length && m[0] === '<![CDATA[' ? ']]>' : '>';
+        const next = html.indexOf(end, HTML_TOKEN.lastIndex);
+        HTML_TOKEN.lastIndex = next === -1 ? html.length : next + end.length;
+      }
+      continue;
+    }
+    const tag = m[2].toLowerCase();
+    if (m[1]) {
+      // Like the corresponding start tags, these end tags also leave foreign content.
+      if (tag === 'br' || tag === 'p') {
+        while (foreign.length && !foreign.at(-1).integration && !foreign.at(-1).mathText) foreign.pop();
+      }
+      // End tags restore the enclosing foreign namespace, if any.
+      const i = foreign.findLastIndex((node) => node.tag === tag);
+      if (i !== -1) foreign.length = i;
+      else if (tag === 'template' && templates) templates--;
+      continue;
+    }
     const attrs = {};
-    for (const a of m[2].matchAll(HTML_ATTR)) attrs[a[1].toLowerCase()] ??= (a[2] ?? a[3] ?? a[4] ?? '');
-    yield { tag, attrs };
-    if (INERT_ELEMENTS.has(tag)) { // its contents are text up to the closing tag, or the end of the page
+    let unquotedSlash = false;
+    for (const a of m[3].matchAll(HTML_ATTR)) {
+      attrs[a[1].toLowerCase()] ??= decodeAttribute(a[2] ?? a[3] ?? a[4] ?? '');
+      unquotedSlash = a[4]?.endsWith('/') && a.index + a[0].length === m[3].trimEnd().length;
+    }
+    const parent = () => foreign.at(-1);
+    const isForeign = () => parent() && !parent().integration &&
+      !(parent().mathText && tag !== 'mglyph' && tag !== 'malignmark');
+    if (isForeign() && (FOREIGN_BREAKOUT.has(tag) ||
+        (tag === 'font' && ['color', 'face', 'size'].some((name) => Object.hasOwn(attrs, name))))) {
+      while (isForeign()) foreign.pop();
+    }
+    const nestedSvg = parent()?.namespace === 'math' && parent().tag === 'annotation-xml' && tag === 'svg';
+    const namespace = isForeign() && !nestedSvg ? parent().namespace : tag === 'svg' || tag === 'math' ? tag : null;
+    if (namespace) {
+      // A slash in an unquoted attribute value isn't a self-closing flag.
+      const selfClosing = m[0].endsWith('/>') && !unquotedSlash;
+      if (!selfClosing) foreign.push({ tag, namespace,
+        integration: namespace === 'svg' ? ['foreignobject', 'desc', 'title'].includes(tag) :
+          tag === 'annotation-xml' && ['text/html', 'application/xhtml+xml'].includes(attrs.encoding?.toLowerCase()),
+        mathText: namespace === 'math' && ['mi', 'mo', 'mn', 'ms', 'mtext'].includes(tag) });
+    }
+    if (!templates) yield { tag, attrs };
+    if (!namespace && tag === 'template') templates++;
+    else if (!namespace && INERT_ELEMENTS.has(tag)) {
       HTML_TOKEN.lastIndex = inertEnd(html, tag, HTML_TOKEN.lastIndex);
     }
   }
@@ -343,10 +398,10 @@ function createSiteFiles({ cfg, limitsFor, sendMail, flag = createReports({ cfg,
       // a <base href> moves where the page's relative links point, as in the browser; it is no link itself
       const baseHref = tags.find((t) => t.tag === 'base' && t.attrs.href !== undefined)?.attrs.href;
       let base = new URL(`http://x/${file}`);
-      try { if (baseHref !== undefined) base = new URL(baseHref.trim(), base); } catch { /* invalid: the browser ignores it too */ }
+      try { if (baseHref !== undefined) base = new URL(trimUrl(baseHref), base); } catch { /* invalid: the browser ignores it too */ }
       const links = tags.filter((t) => t.tag !== 'base').flatMap((t) => Object.entries(t.attrs).filter(([name]) => name === 'href' || name === 'src').map(([, value]) => value));
       for (const value of links) {
-        const link = value.trim();
+        const link = trimUrl(value);
         // other sites, mail and script links, in-page anchors and the /_hw/ widgets are not files to check
         if (!link || link.startsWith('#') || link.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(link) || link.includes('{')) continue;
         let p = null;

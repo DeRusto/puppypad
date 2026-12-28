@@ -2014,7 +2014,7 @@ test('the link checker lists links and images that point at missing files of the
   assert.equal(res.status, 200);
   const listed = [...res.text.matchAll(/<code>([^<]*)<\/code>/g)].map((x) => x[1]);
   assert.deepEqual(listed, ['gone.png', '/nope/']);
-  await upload(m, 'index.html', '<a href="about.html">ok</a>');
+  await upload(m, 'index.html', '<a href="&#97;bout.html">ok</a><plaintext><img src="gone.png"></plaintext>');
   assert.match((await req('get', '/dashboard/links').set('Cookie', m.cookie)).text, /No broken links/);
 });
 
