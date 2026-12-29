@@ -608,3 +608,72 @@ test('claims waiting out a BASE_HOST failure do not crowd a missing TXT out of t
   for (const { s } of waiting) assert.equal(domains.claimOf(s).misses, 0);
   world.txt.set(`_puppypad.${broken.c.host}`, [`puppypad-verify=${broken.c.proof}`]);
 });
+
+test('deferred daily checks are bounded and later due claims get a turn even after restart', async () => {
+  const waiting = [];
+  for (let i = 0; i < 25; i++) waiting.push(await live());
+  const broken = await live();
+  db.prepare("UPDATE custom_domains SET checked_at = ? WHERE state IN ('live', 'failing')").run(Date.now());
+  waiting.forEach(({ c }, i) => set(c, { checked_at: Date.now() - 3 * DAY + i }));
+  dueRecheck(broken.c);
+  const before = waiting.map(({ s }) => domains.claimOf(s).checked_at);
+  const names = new Set([...waiting, broken].map(({ c }) => `_puppypad.${c.host}`));
+  const calls = [];
+  const counting = () => createDomains({ cfg, logins, sendMail, net: { ...net, txt: async (name) => {
+    if (names.has(name)) calls.push(name);
+    return net.txt(name);
+  } } });
+  world.txt.set(`_puppypad.${broken.c.host}`, []);
+  try {
+    await baseOutage('empty', async () => {
+      await counting().housekeeping();
+      assert.equal(calls.length, 20);
+      assert.equal(domains.claimOf(broken.s).misses, 0);
+      assert.deepEqual(waiting.map(({ s }) => domains.claimOf(s).checked_at), before);
+      const firstRun = new Set(calls);
+      calls.length = 0;
+      await counting().housekeeping();
+      assert.equal(domains.claimOf(broken.s).misses, 1);
+      assert.equal(calls.length, 21);
+      assert.equal(new Set(calls).size, calls.length);
+      assert.equal(new Set([...firstRun, ...calls]).size, names.size);
+      assert.deepEqual(waiting.map(({ s }) => domains.claimOf(s).checked_at), before);
+      for (const { s } of waiting) assert.equal(domains.claimOf(s).misses, 0);
+    });
+  } finally { point(broken.c); }
+});
+
+test('an expired failing claim skipped by the deferred cap gets its last due check before abandonment', async () => {
+  const waiting = [];
+  for (let i = 0; i < 20; i++) waiting.push(await live());
+  const repaired = await live();
+  const broken = await live();
+  db.prepare("UPDATE custom_domains SET checked_at = ? WHERE state IN ('live', 'failing')").run(Date.now());
+  waiting.forEach(({ c }, i) => set(c, { checked_at: Date.now() - 3 * DAY + i }));
+  for (const { c } of [repaired, broken]) {
+    set(c, { state: 'failing', misses: 3, failing_since: Date.now() - 31 * DAY, checked_at: Date.now() - DAY });
+  }
+  world.txt.set(`_puppypad.${broken.c.host}`, []);
+  const unavailable = new Set(waiting.map(({ c }) => `_puppypad.${c.host}`));
+  const attempted = [];
+  const counting = createDomains({ cfg, logins, sendMail, net: { ...net, txt: async (name) => {
+    attempted.push(name);
+    return unavailable.has(name) ? null : net.txt(name);
+  } } });
+  const sent = mail.length;
+  try {
+    await counting.housekeeping();
+    assert.equal(attempted.filter((name) => unavailable.has(name)).length, 20);
+    assert.ok(!attempted.includes(`_puppypad.${repaired.c.host}`));
+    assert.ok(!attempted.includes(`_puppypad.${broken.c.host}`));
+    assert.equal(domains.claimOf(repaired.s).state, 'failing');
+    assert.equal(domains.claimOf(broken.s).state, 'failing');
+    assert.ok(!mail.slice(sent).some((m) => [repaired.s.email, broken.s.email].includes(m.to)));
+    await counting.housekeeping();
+    assert.equal(domains.claimOf(repaired.s).state, 'live');
+    assert.equal(domains.claimOf(repaired.s).misses, 0);
+    assert.equal(domains.claimOf(broken.s).state, 'ended');
+    assert.equal(domains.claimOf(broken.s).end_reason, 'abandoned');
+    assert.ok(mail.slice(sent).some((m) => m.to === broken.s.email && /was removed/.test(m.subject)));
+  } finally { point(broken.c); }
+});
