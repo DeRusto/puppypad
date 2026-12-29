@@ -22,9 +22,16 @@ flock -w "$lock_wait" 7 || { echo "another backup is still running after ${lock_
 if [ -z "${BACKUP_REMOTE:-}" ] && [ -f .env ]; then
   BACKUP_REMOTE=$(sed -n 's/^BACKUP_REMOTE=//p' .env | tail -n 1 | tr -d "\"'\r")
 fi
-if [ -z "${SITES_SEPARATE_MOUNT:-}" ] && [ -f .env ]; then
-  SITES_SEPARATE_MOUNT=$(sed -n 's/^SITES_SEPARATE_MOUNT=//p' .env | tail -n 1 | tr -d "\"'\r")
+# An empty caller value means single disk, so only an unset variable falls back to .env.
+if [ "${SITES_SEPARATE_MOUNT+x}" != x ] && [ -f .env ]; then
+  SITES_SEPARATE_MOUNT=$(sed -n 's/^[[:blank:]]*SITES_SEPARATE_MOUNT[[:blank:]]*=//p' .env | tail -n 1 |
+    sed -e 's/[[:space:]][[:space:]]*#.*$//' -e 's/^[[:space:]]*//;s/[[:space:]]*$//' |
+    sed -e "s/^'\([01]*\)'$/\1/" -e 's/^"\([01]*\)"$/\1/')
 fi
+case "${SITES_SEPARATE_MOUNT:-}" in
+  ''|0|1) ;;
+  *) echo "invalid SITES_SEPARATE_MOUNT: use 1 for a separate mount, or leave it empty (or 0) for a single disk; no backup was taken" >&2; exit 1 ;;
+esac
 stamp=$(date -u +%Y%m%d-%H%M)
 mkdir -p backups/latest
 

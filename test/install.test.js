@@ -396,6 +396,39 @@ const backupSandbox = () => {
   return s;
 };
 
+for (const { name, flag, caller, separate } of [
+  { name: 'trailing whitespace', flag: '1 ', separate: true },
+  { name: 'inline comment', flag: '1 # separate mount', separate: true },
+  { name: 'quoted value and comment', flag: '"1" # separate mount', separate: true },
+  { name: 'single-quoted value', flag: "'1'", separate: true },
+  { name: 'explicit empty environment overrides dotenv', flag: '1', caller: '', separate: false },
+  { name: 'zero environment overrides dotenv', flag: '1', caller: '0', separate: false },
+]) {
+  test(`backup: reads SITES_SEPARATE_MOUNT correctly (${name})`, (t) => {
+    const s = backupSandbox();
+    t.after(() => fs.rmSync(s.tmp, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(s.root, '.env'), `SITES_SEPARATE_MOUNT=${flag}\n`);
+    fs.writeFileSync(path.join(s.root, 'data/sites/index.html'), 'site');
+    fs.writeFileSync(path.join(s.root, 'data/shots/pup.jpg'), 'shot');
+    const b = s.run('scripts/backup.sh', [], { SITES_SEPARATE_MOUNT: caller, BACKUP_REMOTE: '' });
+    assert.equal(b.status, 0, b.stdout + b.stderr);
+    assert.equal(fs.existsSync(path.join(s.root, 'backups/latest/sites')), !separate);
+    assert.equal(s.read('backups/latest/shots/pup.jpg'), 'shot');
+    assert.ok(fs.existsSync(path.join(s.root, 'backups/latest/backup.db')));
+  });
+}
+
+test('backup: an invalid SITES_SEPARATE_MOUNT value fails before copying anything', (t) => {
+  const s = backupSandbox();
+  t.after(() => fs.rmSync(s.tmp, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(s.root, '.env'), 'SITES_SEPARATE_MOUNT=11\n');
+  const b = s.run('scripts/backup.sh', [], { SITES_SEPARATE_MOUNT: undefined, BACKUP_REMOTE: '' });
+  assert.notEqual(b.status, 0, b.stdout + b.stderr);
+  assert.match(b.stderr, /SITES_SEPARATE_MOUNT/);
+  assert.ok(!fs.existsSync(s.log));
+  assert.ok(!fs.existsSync(path.join(s.root, 'backups/latest')));
+});
+
 test('backup: a run that finds another backup in progress waits for it, then backs up', async () => {
   const s = backupSandbox();
   const release = await holdBackupLock(s.root);
