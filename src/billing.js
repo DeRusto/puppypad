@@ -8,6 +8,8 @@ const { configuredPlans } = require('./support-plans');
 const GRACE = 3 * 86400000; // Stripe retries a failed renewal for a few days before giving up
 const LIVE = ['active', 'trialing', 'past_due', 'incomplete']; // a second subscription is refused while one of these exists
 const ENDED = ['canceled', 'incomplete_expired']; // nothing left to cancel
+// Bound each Stripe request while checkout or deletion holds a login's queue.
+const LOCKED_STRIPE_OPTIONS = { timeout: 10000, maxNetworkRetries: 0 };
 const NO_MINOR_UNIT = new Set('BIF CLP DJF GNF JPY KMF KRW MGA PYG RWF VND VUV XAF XOF XPF'.split(' '));
 class BadSignature extends Error {}
 
@@ -99,24 +101,24 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     // one Stripe customer per login, made before checkout, so a second tab or a payment the webhook hasn't reported yet
     // finds the same customer: an open checkout is reused and a live subscription refuses another
     if (!login.stripe_customer_id) {
-      const customer = await stripe.customers.create({ email: login.email, metadata: { user_id: String(login.id) } });
+      const customer = await stripe.customers.create({ email: login.email, metadata: { user_id: String(login.id) } }, LOCKED_STRIPE_OPTIONS);
       // two requests at once: the first stored wins, the other customer is left unused; so is this one if the login is gone
       db.prepare("UPDATE users SET stripe_customer_id = ? WHERE id = ? AND created_at = ? AND stripe_customer_id = ''").run(customer.id, login.id, login.created_at);
       login = stillHere();
       if (!login) return { gone: true };
     }
-    for await (const sub of stripe.subscriptions.list({ customer: login.stripe_customer_id, status: 'all', limit: 100 })) {
+    for await (const sub of stripe.subscriptions.list({ customer: login.stripe_customer_id, status: 'all', limit: 100 }, LOCKED_STRIPE_OPTIONS)) {
       if (LIVE.includes(sub.status)) return { already: true };
     }
     // the support page offers monthly, plus yearly while a yearly price is set; a choice that is not on offer takes the default price
     const price = (plans.find(({ key }) => key === plan) || plans[0]).price;
     const openIds = [];
-    for await (const open of stripe.checkout.sessions.list({ customer: login.stripe_customer_id, status: 'open', limit: 100, expand: ['data.line_items'] })) {
+    for await (const open of stripe.checkout.sessions.list({ customer: login.stripe_customer_id, status: 'open', limit: 100, expand: ['data.line_items'] }, LOCKED_STRIPE_OPTIONS)) {
       if (open.line_items?.data[0]?.price?.id === price) return { url: open.url };
       openIds.push(open.id);
     }
     // only after every page has no matching checkout, drop the other plans so the member can switch
-    for (const id of openIds) await stripe.checkout.sessions.expire(id);
+    for (const id of openIds) await stripe.checkout.sessions.expire(id, {}, LOCKED_STRIPE_OPTIONS);
     if (!stillHere()) return { gone: true };
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
@@ -128,7 +130,7 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
       customer: login.stripe_customer_id,
       success_url: `${cfg.BASE_URL}/dashboard/support?ok=${encodeURIComponent('Thank you! Your supporter perks switch on as soon as Stripe confirms the payment.')}`,
       cancel_url: `${cfg.BASE_URL}/dashboard/support`,
-    });
+    }, LOCKED_STRIPE_OPTIONS);
     return { url: session.url };
   }
 
@@ -189,9 +191,9 @@ function createBilling({ cfg, logins, stripe, webhookSecret }) {
     if (!logins.isLogin(site) || !site.stripe_customer_id) return true;
     try {
       // an open checkout left in another tab could still be paid after the login is gone
-      for await (const open of stripe.checkout.sessions.list({ customer: site.stripe_customer_id, status: 'open', limit: 100 })) await stripe.checkout.sessions.expire(open.id);
-      for await (const sub of stripe.subscriptions.list({ customer: site.stripe_customer_id, status: 'all' })) {
-        if (!ENDED.includes(sub.status)) await stripe.subscriptions.cancel(sub.id);
+      for await (const open of stripe.checkout.sessions.list({ customer: site.stripe_customer_id, status: 'open', limit: 100 }, LOCKED_STRIPE_OPTIONS)) await stripe.checkout.sessions.expire(open.id, {}, LOCKED_STRIPE_OPTIONS);
+      for await (const sub of stripe.subscriptions.list({ customer: site.stripe_customer_id, status: 'all' }, LOCKED_STRIPE_OPTIONS)) {
+        if (!ENDED.includes(sub.status)) await stripe.subscriptions.cancel(sub.id, {}, LOCKED_STRIPE_OPTIONS);
       }
       return true;
     } catch (e) {

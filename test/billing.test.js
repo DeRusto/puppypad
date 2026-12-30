@@ -111,6 +111,85 @@ test('checkout reuses an open checkout for the price on any page, and expires th
   assert.deepEqual(stripe.state.open.map((o) => o.id), ['cs_elsewhere']); // the plan switched; another customer's stays
 });
 
+// Record the request options at the same argument positions as Stripe's SDK.
+function boundedCalls(stripe) {
+  const requests = [];
+  for (const [name, resource, method, position] of [
+    ['customer create', stripe.customers, 'create', 1],
+    ['subscription list', stripe.subscriptions, 'list', 1],
+    ['checkout list', stripe.checkout.sessions, 'list', 1],
+    ['checkout expire', stripe.checkout.sessions, 'expire', 2],
+    ['checkout create', stripe.checkout.sessions, 'create', 1],
+    ['subscription cancel', stripe.subscriptions, 'cancel', 2],
+  ]) {
+    const original = resource[method];
+    resource[method] = (...args) => {
+      requests.push([name, args[position]]);
+      return original(...args);
+    };
+  }
+  return requests;
+}
+
+test('checkout uses bounded Stripe options for every call under the login lock', async () => {
+  const stripe = fakeStripe();
+  const requests = boundedCalls(stripe);
+  stripe.state.open = [open('old', 'cus_test1', 'price_year')];
+  assert.ok((await make(stripe).checkout(add(), 'monthly')).url);
+  assert.deepEqual(requests.map(([name]) => name), [
+    'customer create', 'subscription list', 'checkout list', 'checkout expire', 'checkout create',
+  ]);
+  for (const [, options] of requests) assert.deepEqual(options, { timeout: 10000, maxNetworkRetries: 0 });
+});
+
+test('cancel uses bounded Stripe options when expiring sessions and cancelling subscriptions', async () => {
+  const stripe = fakeStripe();
+  const requests = boundedCalls(stripe);
+  const login = add({ stripe_customer_id: 'cus_bounded' });
+  stripe.state.open = [open('old', 'cus_bounded', 'price_month')];
+  stripe.state.subs = [{ id: 'live', customer: 'cus_bounded', status: 'active' }];
+  assert.equal(await logins.exclusive(login, () => make(stripe).cancel(login)), true);
+  assert.deepEqual(requests.map(([name]) => name), [
+    'checkout list', 'checkout expire', 'subscription list', 'subscription cancel',
+  ]);
+  for (const [, options] of requests) assert.deepEqual(options, { timeout: 10000, maxNetworkRetries: 0 });
+});
+
+test('Stripe SDK passes the checkout timeout to pagination, and a timed-out call releases the login', async () => {
+  const seen = [];
+  let fail = true;
+  // Use the actual SDK with a local transport instead of sending requests to Stripe.
+  const stripe = new Stripe('sk_test_fake', { httpClient: {
+    getClientName: () => 'test',
+    async makeRequest(host, port, requestPath, method, headers, data, protocol, timeout) {
+      seen.push({ requestPath, timeout });
+      if (fail) {
+        fail = false;
+        throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' });
+      }
+      const page = new URL(requestPath, 'https://example.test').searchParams.get('starting_after');
+      const result = page
+        ? { object: 'list', data: [{ id: 'sub_live', status: 'active' }], has_more: false }
+        : { object: 'list', data: [{ id: 'sub_old', status: 'canceled' }], has_more: true };
+      return {
+        getStatusCode: () => 200,
+        getHeaders: () => ({}),
+        getRawResponse: () => ({}),
+        toJSON: async () => result,
+      };
+    },
+  } });
+  const billing = make(stripe);
+  const login = add({ stripe_customer_id: 'cus_sdk' });
+  await assert.rejects(billing.checkout(login, 'monthly'));
+  assert.equal(seen.length, 1); // the SDK does not retry a timed-out call
+  assert.equal(billing.pendingCheckouts(), 0);
+  assert.deepEqual(await billing.checkout(login, 'monthly'), { already: true });
+  assert.equal(seen.length, 3);
+  assert.match(seen[2].requestPath, /starting_after=sub_old/);
+  assert.deepEqual(seen.map(({ timeout }) => timeout), [10000, 10000, 10000]);
+});
+
 test('checkout refuses a second subscription while supporting or while one is live', async () => {
   const stripe = fakeStripe();
   const billing = make(stripe);
